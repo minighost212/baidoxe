@@ -65,6 +65,8 @@ namespace
         Hud hud_{renderer_};
 
         bool paused_ = false;
+        bool hudVisible_ = true;
+        bool wireframe_ = false;
         bool dragging_ = false;
         bool cursorCaptured_ = false; // true while the cursor is hidden for free-look
         bool skipNextCursorDelta_ = false;
@@ -298,11 +300,22 @@ namespace
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         renderer_.beginFrame(viewProjection, glm::vec3(AeonLayout::FRAME_LIGHT_DIR_X, AeonLayout::FRAME_LIGHT_DIR_Y, AeonLayout::FRAME_LIGHT_DIR_Z), camera_.position());
+        if (wireframe_)
+        {
+            glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+        }
         scene_.render(world, elevator_, camera_.topView());
         renderer_.endScene(); // flush 3D box batches before orthographic HUD
+        if (wireframe_)
+        {
+            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        }
 
         glDisable(GL_DEPTH_TEST);
-        hud_.render(world, scene_.exteriorVisible(), width, height, elevator_, camera_);
+        if (hudVisible_)
+        {
+            hud_.render(world, scene_.exteriorVisible(), width, height, elevator_, camera_);
+        }
         glEnable(GL_DEPTH_TEST);
     }
 
@@ -400,6 +413,12 @@ namespace
             break;
         case GLFW_KEY_P:
             paused_ = !paused_;
+            break;
+        case GLFW_KEY_I:
+            hudVisible_ = !hudVisible_;
+            break;
+        case GLFW_KEY_L:
+            wireframe_ = !wireframe_;
             break;
         case GLFW_KEY_N:
         case GLFW_KEY_SPACE:

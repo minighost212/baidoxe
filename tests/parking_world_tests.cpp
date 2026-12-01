@@ -535,14 +535,51 @@ void testIntersectionCoverageUnderSustainedArrivals(std::uint32_t seed) {
     bool sawStagingManeuver = false;
     bool sawReverseIntoBay = false;
     bool sawOccupiedState = false;
+    bool sawParkingCurveTurning = false;
+    bool sawDepartureCurveTurning = false;
+    float largestCurveYawStep = 0.0f;
 
     // Automatic arrivals exercise both aisles, both row sides, staging, reverse
     // parking and barrier flow. FULL is covered by a separate controlled fixture.
     for (int frame = 0; frame < 25000; ++frame) {
+        std::unordered_map<int, Vehicle::Phase> previousPhases;
+        std::unordered_map<int, float> previousYaws;
+        std::unordered_map<int, glm::vec3> previousPositions;
+        for (const auto& vehicle : world.vehicles()) {
+            previousPhases.emplace(vehicle.id(), vehicle.phase());
+            previousYaws.emplace(vehicle.id(), vehicle.yaw());
+            previousPositions.emplace(vehicle.id(), vehicle.position());
+        }
+
         world.update(0.04f);
         world.updateSpawning(0.04f);
 
         for (const auto& vehicle : world.vehicles()) {
+            const auto oldPhase = previousPhases.find(vehicle.id());
+            const auto oldYaw = previousYaws.find(vehicle.id());
+            const auto oldPosition = previousPositions.find(vehicle.id());
+            if (oldPhase != previousPhases.end() && oldYaw != previousYaws.end() &&
+                oldPosition != previousPositions.end() &&
+                oldPhase->second == vehicle.phase() &&
+                (vehicle.phase() == Vehicle::Phase::ReversingIntoBay ||
+                 vehicle.phase() == Vehicle::Phase::LeavingBay)) {
+                const glm::vec3 delta = vehicle.position() - oldPosition->second;
+                const float distance = std::sqrt(delta.x * delta.x + delta.z * delta.z);
+                if (distance > 1.0e-4f) {
+                    const float yawStep = std::atan2(
+                        std::sin(vehicle.yaw() - oldYaw->second),
+                        std::cos(vehicle.yaw() - oldYaw->second));
+                    largestCurveYawStep = std::max(largestCurveYawStep,
+                                                   std::abs(yawStep));
+                    if (std::abs(yawStep) > 1.0e-3f) {
+                        if (vehicle.phase() == Vehicle::Phase::ReversingIntoBay)
+                            sawParkingCurveTurning = true;
+                        else
+                            sawDepartureCurveTurning = true;
+                    }
+                }
+            }
+
             if (vehicle.slotIndex() < 0 ||
                 vehicle.slotIndex() >= static_cast<int>(world.slots().size())) continue;
             const ParkingSlot& target = world.slots()[static_cast<std::size_t>(vehicle.slotIndex())];
@@ -569,6 +606,12 @@ void testIntersectionCoverageUnderSustainedArrivals(std::uint32_t seed) {
             "Simulation did not exercise both sides of the parking rows");
     require(sawStagingManeuver, "No vehicle reached the staging point before turning into a bay");
     require(sawReverseIntoBay, "No vehicle exercised reverse parking");
+    require(sawParkingCurveTurning,
+            "Reverse parking did not steer progressively while the car was moving");
+    require(sawDepartureCurveTurning,
+            "A car did not steer progressively while leaving a parking bay");
+    require(largestCurveYawStep < 0.20f,
+            "A parking curve changed vehicle heading too sharply in one frame");
     require(sawOccupiedState, "No vehicle reached OCCUPIED state during sustained traffic");
 }
 void testReportedDeadlockReproducers() {

@@ -156,8 +156,9 @@ vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.,1.);
 inline constexpr const char* kCarVertexShaderSource = R"(
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec2 aUV; layout(location=3) in float aMat;
 uniform mat4 uMVP;
+uniform mat4 uPartModel;   // part -> car-local (identity for the body, wheel transform for wheels)
 out vec3 vPos; out vec3 vNrm; out vec2 vUV; flat out int vMat;
-void main(){ vPos=aPos; vNrm=aNrm; vUV=aUV; vMat=int(aMat+0.5); gl_Position=uMVP*vec4(aPos,1.); }
+void main(){ vec4 lp=uPartModel*vec4(aPos,1.); vPos=lp.xyz; vNrm=mat3(uPartModel)*aNrm; vUV=aUV; vMat=int(aMat+0.5); gl_Position=uMVP*lp; }
 )";
 
 inline constexpr const char* kCarFragmentShaderSource = R"(
@@ -698,7 +699,8 @@ public:
         boxMesh_.upload(makeUnitBoxMesh());
         cylinderMesh_.upload(makeUnitCylinderMesh(16));
         quadMesh_.upload(makeUnitXZQuadMesh());
-        carMesh_.upload(car::buildCar());
+        carMesh_.upload(car::buildCarBody());
+        carWheelMesh_.upload(car::buildWheel());
 
         // Dynamic batch buffers for merged box draws.
         glGenVertexArrays(1, &batchVao_);
@@ -730,6 +732,7 @@ public:
         uCarPass_ = carProgram_.uniformLocation("uPass");
         uCarExp_ = carProgram_.uniformLocation("uExposure");
         uCarTex_ = carProgram_.uniformLocation("uTex");
+        uCarPart_ = carProgram_.uniformLocation("uPartModel");
         return true;
     }
 
@@ -743,6 +746,7 @@ public:
         cylinderMesh_.destroy();
         quadMesh_.destroy();
         carMesh_.destroy();
+        carWheelMesh_.destroy();
         program_.destroy();
         carProgram_.destroy();
         if (textAtlas_ != 0) { glDeleteTextures(1, &textAtlas_); textAtlas_ = 0; }
@@ -856,7 +860,8 @@ public:
     // transformed into the car's local frame so the procedural body details
     // (door lines, lamps, grille, sign text) stay aligned with the mesh.
     // Two passes: opaque surfaces first, then the glass with blending.
-    void drawCar(const glm::mat4& model, const glm::vec3& color) const {
+    void drawCar(const glm::mat4& model, const glm::vec3& color,
+                 float wheelRoll = 0.0f, float steer = 0.0f) const {
         flushBatch();
         // Yaw-only cars: model is T * R_y, so the 3x3 is a pure rotation and
         // its inverse equals its transpose – cheaper than glm::inverse.
@@ -864,6 +869,7 @@ public:
         const glm::mat3 invRot = glm::transpose(modelRot);
         const glm::vec3 localCam = invRot * (cameraPos_ - glm::vec3(model[3]));
         const glm::vec3 localSun = glm::normalize(invRot * lightDir_);
+        const glm::mat4 identity(1.0f);
 
         carProgram_.use();
         glActiveTexture(GL_TEXTURE0);
@@ -875,11 +881,22 @@ public:
         glUniform3fv(uCarBase_, 1, glm::value_ptr(color));
         glUniform1f(uCarExp_, 0.95f);
 
-        // Opaque pass.
+        // Opaque pass: body shell, then the four road wheels, each with its own
+        // spin (wheelRoll) and steering (steer) applied in the car-local frame.
         glUniform1i(uCarPass_, 0);
+        glUniformMatrix4fv(uCarPart_, 1, GL_FALSE, glm::value_ptr(identity));
         carMesh_.draw();
+        for (const car::WheelSite& site : car::wheelSites()) {
+            glm::mat4 part = glm::translate(glm::mat4(1.0f), site.center);
+            if (site.front && steer != 0.0f) part = glm::rotate(part, steer, glm::vec3(0.0f, 1.0f, 0.0f));
+            if (site.mirror) part = glm::scale(part, glm::vec3(1.0f, 1.0f, -1.0f));
+            part = glm::rotate(part, -wheelRoll, glm::vec3(0.0f, 0.0f, 1.0f));
+            glUniformMatrix4fv(uCarPart_, 1, GL_FALSE, glm::value_ptr(part));
+            carWheelMesh_.draw();
+        }
+        glUniformMatrix4fv(uCarPart_, 1, GL_FALSE, glm::value_ptr(identity));
 
-        // Glass pass (blended).
+        // Glass pass (blended). Wheels are non-glass, so they are not drawn.
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
@@ -894,16 +911,23 @@ public:
 
     // Draws any car type. `model` is T * R_y like for drawCar(); `bodyColor`
     // paints the body panels (the Vios shader and the part tables both use it).
+    // `wheelRoll` (radians) spins the road wheels, `steer` (radians) turns the
+    // front pair - both purely visual.
     void drawVehicle(vehicle_models::Model type, const glm::mat4& model,
-                     const glm::vec3& bodyColor) const {
+                     const glm::vec3& bodyColor, float wheelRoll = 0.0f,
+                     float steer = 0.0f) const {
         const std::vector<vehicle_models::Part>& parts = vehicle_models::partsFor(type);
         if (parts.empty()) {
-            drawCar(model, bodyColor);   // Toyota Vios: dedicated lofted mesh
+            drawCar(model, bodyColor, wheelRoll, steer);   // Toyota Vios: dedicated lofted mesh
             return;
         }
         for (const vehicle_models::Part& part : parts) {
             const glm::vec3& color = part.useBodyColor ? bodyColor : part.color;
             if (part.kind == vehicle_models::PartKind::Cylinder) {
+                if (part.isWheel) {
+                    drawRollingWheel(model, part, wheelRoll, steer, color);
+                    continue;
+                }
                 drawPipe(glm::vec3(model * glm::vec4(part.a, 1.0f)),
                          glm::vec3(model * glm::vec4(part.b, 1.0f)), part.radius, color);
                 continue;
@@ -914,6 +938,31 @@ public:
                 glm::scale(glm::mat4(1.0f), part.b);
             draw(boxMesh_, partModel, color);
         }
+    }
+
+    // Draws a cylindrical road wheel that spins about its own axle and, for the
+    // front pair, steers about the car's vertical axis.
+    void drawRollingWheel(const glm::mat4& carModel, const vehicle_models::Part& part,
+                          float wheelRoll, float steer, const glm::vec3& color) const {
+        const glm::vec3 axis = part.b - part.a;
+        const float length = glm::length(axis);
+        if (length < 1.0e-4f) return;
+        const glm::vec3 center = 0.5f * (part.a + part.b);
+
+        glm::mat4 local = glm::translate(glm::mat4(1.0f), center);
+        if (part.wheelFront && steer != 0.0f) local = glm::rotate(local, steer, glm::vec3(0.0f, 1.0f, 0.0f));
+        local = glm::rotate(local, -wheelRoll, glm::vec3(0.0f, 0.0f, 1.0f));
+        local = glm::rotate(local, -glm::half_pi<float>(), glm::vec3(1.0f, 0.0f, 0.0f));
+        // Unit cylinder: diameter 1 (radius 0.5) along +Y, height 1.
+        local = glm::scale(local, glm::vec3(part.radius * 2.0f, length, part.radius * 2.0f));
+
+        const glm::mat4 world = carModel * local;
+        program_.use();
+        program_.setMVP(viewProjection_ * world);
+        program_.setModel(world);
+        program_.setColor(color);
+        cylinderMesh_.draw();
+        lastColorValid_ = false;
     }
 
     // Draws a 3D cylindrical pipe between two arbitrary world points.
@@ -1126,6 +1175,7 @@ private:
     GpuMesh cylinderMesh_;
     GpuMesh quadMesh_;
     GpuMesh carMesh_;
+    GpuMesh carWheelMesh_;
     GLuint textAtlas_ = 0;
     glm::mat4 viewProjection_{1.0f};
     glm::vec3 lightDir_{0.0f, 1.0f, 0.0f};
@@ -1137,6 +1187,7 @@ private:
     GLint uCarPass_ = -1;
     GLint uCarExp_ = -1;
     GLint uCarTex_ = -1;
+    GLint uCarPart_ = -1;
 
     // Dynamic box-batch state (world-space vertices, one draw per colour run).
     // Mutable so const draw paths (scene helpers) can accumulate/flush batches.

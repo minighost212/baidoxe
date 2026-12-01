@@ -7,6 +7,7 @@
 #include "aeon_layout.h"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <array>
 #include <vector>
 #include <map>
 #include <tuple>
@@ -259,21 +260,42 @@ inline Mesh buildLiner() {
     return lathe({{0.0f, -0.187f}, {0.345f, -0.187f}, {0.345f, 0.10f}}, 40, BLACK, -0.45f, PI + 0.45f);
 }
 
+// ---------------------------------------------------- rolling wheel placement
+// A rolling wheel is drawn as buildWheel() (a lathe centred on the origin, its
+// axle along local Z) placed at one of these sites. `front` wheels also steer
+// about local Y; `mirror` flips the geometry onto the left-hand side so the
+// spoke face always looks outboard.
+struct WheelSite {
+    vec3 center;
+    bool front;
+    bool mirror;
+};
+
+inline std::array<WheelSite, 4> wheelSites() {
+    return {{
+        {vec3(AXLE_X, WHEEL_R, TRACK_Z), true, false},
+        {vec3(AXLE_X, WHEEL_R, -TRACK_Z), true, true},
+        {vec3(-AXLE_X, WHEEL_R, TRACK_Z), false, false},
+        {vec3(-AXLE_X, WHEEL_R, -TRACK_Z), false, true},
+    }};
+}
+
 // ------------------------------------------------------------------ whole car
-inline Mesh buildCar() {
+// Body shell with the (static) wheel arches but WITHOUT the rolling wheels, so
+// the wheels can be drawn separately with their own spin / steering angles.
+inline Mesh buildCarBody() {
     Mesh all;
     all.append(buildBody());
 
-    // wheels (mirrored for the left side)
+    // static dark wheel-arch liners (they must not spin with the wheel)
     for (int ax = 0; ax < 2; ax++)
         for (int sd = 0; sd < 2; sd++) {
             float x = ax == 0 ? AXLE_X : -AXLE_X, zs = sd == 0 ? 1.f : -1.f;
-            Mesh w = buildWheel();
-            w.append(buildLiner());
+            Mesh ln = buildLiner();
             mat4 T = glm::translate(mat4(1), vec3(x, WHEEL_R, TRACK_Z * zs)) * glm::scale(mat4(1), vec3(1, 1, zs)) *
                      glm::rotate(mat4(1), 0.35f * (ax * 2 + sd), vec3(0, 0, 1));
-            transform(w, T);
-            all.append(w);
+            transform(ln, T);
+            all.append(ln);
         }
 
     auto put = [&](Mesh m, vec3 pos, float pitchDeg = 0.f) {
@@ -316,6 +338,21 @@ inline Mesh buildCar() {
         const int cols[3] = {BEACON_B, BEACON_A, BEACON_R};
         for (int k = 0; k < 3; k++) put(superEllipsoid(vec3(0.034f, 0.036f, 0.034f), 0.8f, 0.8f, cols[k]), vec3(-0.18f, 1.655f, (k - 1) * 0.15f));
     }
+    return all;
+}
+
+// Complete car with the wheels baked in (kept for the OBJ exporter / tests).
+inline Mesh buildCar() {
+    Mesh all = buildCarBody();
+    for (int ax = 0; ax < 2; ax++)
+        for (int sd = 0; sd < 2; sd++) {
+            float x = ax == 0 ? AXLE_X : -AXLE_X, zs = sd == 0 ? 1.f : -1.f;
+            Mesh w = buildWheel();
+            mat4 T = glm::translate(mat4(1), vec3(x, WHEEL_R, TRACK_Z * zs)) * glm::scale(mat4(1), vec3(1, 1, zs)) *
+                     glm::rotate(mat4(1), 0.35f * (ax * 2 + sd), vec3(0, 0, 1));
+            transform(w, T);
+            all.append(w);
+        }
     return all;
 }
 

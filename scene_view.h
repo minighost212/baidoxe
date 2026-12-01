@@ -18,6 +18,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "aeon_layout.h"
+#include "car_assets.h"
 #include "camera.h"
 #include "guard_station.h"
 #include "obj_model.h"
@@ -82,7 +83,11 @@ public:
         : renderer_(renderer), mallExterior_(renderer), ramp_(renderer),
           guardStation_(renderer) {}
 
-    bool initialise() { return mallExterior_.initialise(); }
+    bool initialise() {
+        const bool mallOk = mallExterior_.initialise();
+        carFleet_.initialise("model/cars/");
+        return mallOk;
+    }
     void render(const ParkingWorld& world, const ElevatorSystem& elevator, bool topView = false);
     void toggleExterior() { exteriorVisible_ = !exteriorVisible_; }
     void setExteriorVisible(bool visible) { exteriorVisible_ = visible; }
@@ -102,11 +107,15 @@ private:
     void drawMotorbikeArea(float floorY);
     void drawMotorbike(const ParkedMotorbike& bike);
     void drawElevatorCore(float floorY, const ElevatorSystem& elevator);
+    // Draws one spawned car: OBJ showroom cars go through the imported fleet,
+    // the Vios / VF 3 through the Renderer's procedural path.
+    void drawVehicleAt(const Vehicle& vehicle) const;
 
     Renderer& renderer_;
     AeonMallExterior mallExterior_;
     BasementRamp ramp_;
     GuardStation guardStation_;
+    ImportedCarFleet carFleet_;
     bool exteriorVisible_ = true;
     bool ceilingVisible_ = true;
 };
@@ -772,6 +781,22 @@ inline void ParkingGate::render(float openTimer, float upperLevelY, float lowerL
     }
 }
 
+inline void SceneRenderer::drawVehicleAt(const Vehicle& vehicle) const {
+    // Use the smoothed display yaw so 90-degree waypoint turns read as a
+    // continuous rotation instead of a snap.
+    const glm::mat4 model = glm::translate(glm::mat4(1.0f), vehicle.position()) *
+                            glm::rotate(glm::mat4(1.0f), vehicle.displayYaw(),
+                                        glm::vec3(0.0f, 1.0f, 0.0f));
+    const glm::vec3 color = vehicle_models::bodyColorForVehicle(vehicle.model(), vehicle.id());
+    if (vehicle_models::isImported(vehicle.model())) {
+        carFleet_.render(renderer_, vehicle.model(), model, color,
+                         vehicle.wheelRoll(), vehicle.steerAngle());
+        return;
+    }
+    renderer_.drawVehicle(vehicle.model(), model, color,
+                          vehicle.wheelRoll(), vehicle.steerAngle());
+}
+
 inline void SceneRenderer::render(const ParkingWorld& world, const ElevatorSystem& elevator, bool topView) {
     if (exteriorVisible_) {
         mallExterior_.render();
@@ -782,17 +807,14 @@ inline void SceneRenderer::render(const ParkingWorld& world, const ElevatorSyste
         // Show vehicles that are still on the ramp (not yet inside the building).
         for (const auto& vehicle : world.vehicles()) {
             if (vehicle.position().x > AeonLayout::RAMP_END_X_M) continue;
-            const glm::mat4 model = glm::translate(glm::mat4(1.0f), vehicle.position()) *
-                                    glm::rotate(glm::mat4(1.0f), vehicle.yaw(),
-                                                glm::vec3(0.0f, 1.0f, 0.0f));
-            renderer_.drawVehicle(vehicle.model(), model,
-                                  vehicle_models::bodyColorForVehicle(vehicle.model(), vehicle.id()));
+            drawVehicleAt(vehicle);
         }
         if (world.manualMode() && world.playerPosition().x <= AeonLayout::RAMP_END_X_M) {
             const glm::mat4 model = glm::translate(glm::mat4(1.0f), world.playerPosition()) *
                                     glm::rotate(glm::mat4(1.0f), world.playerYaw(),
                                                 glm::vec3(0.0f, 1.0f, 0.0f));
-            renderer_.drawCar(model, glm::vec3(0.12f, 0.38f, 0.84f));
+            renderer_.drawCar(model, glm::vec3(0.12f, 0.38f, 0.84f),
+                              world.playerWheelRoll(), world.playerSteer());
         }
         return;
     }
@@ -814,18 +836,15 @@ inline void SceneRenderer::render(const ParkingWorld& world, const ElevatorSyste
     for (const auto& bike : world.motorbikes()) drawMotorbike(bike);
 
     for (const auto& vehicle : world.vehicles()) {
-        const glm::mat4 model = glm::translate(glm::mat4(1.0f), vehicle.position()) *
-                                glm::rotate(glm::mat4(1.0f), vehicle.yaw(),
-                                            glm::vec3(0.0f, 1.0f, 0.0f));
-        renderer_.drawVehicle(vehicle.model(), model,
-                              vehicle_models::bodyColorForVehicle(vehicle.model(), vehicle.id()));
+        drawVehicleAt(vehicle);
     }
 
     if (world.manualMode()) {
         const glm::mat4 model = glm::translate(glm::mat4(1.0f), world.playerPosition()) *
                                 glm::rotate(glm::mat4(1.0f), world.playerYaw(),
                                             glm::vec3(0.0f, 1.0f, 0.0f));
-        renderer_.drawCar(model, glm::vec3(0.12f, 0.38f, 0.84f));
+        renderer_.drawCar(model, glm::vec3(0.12f, 0.38f, 0.84f),
+                          world.playerWheelRoll(), world.playerSteer());
     }
 }
 
@@ -1610,7 +1629,7 @@ inline void Hud::render(const ParkingWorld& world, bool exteriorVisible, int wid
     // Realistic Camera status & control hints
     line(std::string("VIEW: ") + camera.currentModeName(), 13, cyan);
     line(std::string("CTRL: ") + camera.currentModeHint(), 14, amber);
-    line("C: GOC NHIN  U: TRAN HAM  K/3: CCTV  T: MAP 2D", 15, green);
+    line("C: GOC NHIN  U: TRAN HAM  K/3: CCTV  T: MAP 2D  I: AN BANG  L: LUOI", 15, green);
     line("1 B1  2 B2  V NGOAI THAT  B/X XE MAY  M LAI XE", 16, white);
 }
 

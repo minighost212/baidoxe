@@ -49,6 +49,16 @@ int main() {
             std::cout << "COLLISION at frame " << frame << "\n";
             break;
         }
+        if (frame == 4000) {
+            for (const auto& v : world.vehicles()) {
+                std::cout << "car id=" << v.id()
+                          << " phase=" << phaseNames[static_cast<int>(v.phase())]
+                          << " slot=" << v.slotIndex()
+                          << " pos=(" << v.position().x << "," << v.position().z << ")"
+                          << " yaw=" << v.yaw() << "\n";
+            }
+            break;
+        }
     }
     return 0;
 }

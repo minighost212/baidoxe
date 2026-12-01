@@ -14,15 +14,15 @@ int main() {
         world.update(0.04f);
         world.updateSpawning(0.04f);
 
-        // Detect a vehicle stuck in ToBayMouth for many frames
+        // Detect a vehicle stuck at the bay staging point for many frames
         if (frame > 2000) {
             for (const auto& v : world.vehicles()) {
-                if (v.phase() == Vehicle::Phase::ToBayMouth) {
+                if (v.phase() == Vehicle::Phase::ToBayStaging) {
                     const ParkingSlot& s = world.slots()[v.slotIndex()];
                     float stagingZ = s.aisleZ() + static_cast<float>(s.rowSide()) *
                         (AeonLayout::AISLE_W_M * 0.5f - AeonLayout::BAY_TURN_STAGING_OFFSET_M);
                     std::cout << "Frame " << frame
-                              << " ToBayMouth car id=" << v.id()
+                              << " ToBayStaging car id=" << v.id()
                               << " slotIdx=" << v.slotIndex()
                               << " pos=(" << v.position().x << "," << v.position().z << ")"
                               << " target=(" << s.center().x << "," << stagingZ << ")"
@@ -44,6 +44,6 @@ int main() {
             }
         }
     }
-    std::cout << "No stuck ToBayMouth found\n";
+    std::cout << "No stuck ToBayStaging found\n";
     return 0;
 }

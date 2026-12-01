@@ -1,16 +1,5 @@
 #pragma once
 
-// ============================================================================
-//  guard_station.h - Security checkpoint & barrier control booth at ramp foot.
-//  Encapsulated OOP design modeling the realistic basement entrance station:
-//  - Raised traffic island with alternating yellow/black hazard perimeter
-//  - Central guard workstation: desk, computer case, dual LCD monitors, chair
-//  - Dual high-visibility orange barrier housings with red/white boom arms
-//  - Rubber speed bumps on inbound and outbound lanes
-//  - Overhead license plate recognition (LPR) cameras suspended from ceiling
-//  - Pavement directional arrows
-// ============================================================================
-
 #include <glm/glm.hpp>
 #include "renderer.h"
 

@@ -19,6 +19,7 @@ if(AEON_BUILD_APP)
         camera.cpp
         guard_station.cpp
         aeon_layout.h
+        car_assets.h
         car_model.h
         camera.h
         guard_station.h
@@ -28,6 +29,10 @@ if(AEON_BUILD_APP)
         obj_model.h
     )
     target_link_libraries(aeon_parking PRIVATE OpenGL::GL glfw GLEW::GLEW glm::glm)
+    set_target_properties(aeon_parking PROPERTIES
+        OUTPUT_NAME "aeon_parking_mingw"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
 
     if(MSVC)
         target_compile_options(aeon_parking PRIVATE /W4 /permissive-)

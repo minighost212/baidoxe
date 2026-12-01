@@ -1,12 +1,5 @@
 #pragma once
 
-// ============================================================================
-// AEON MALL Da Nang Thanh Khe - representative basement Zone A layout.
-// Coordinates: 1 unit = 1 metre; X = length, Z = width, Y = height.
-// Positive source claims below are transcribed from the user-provided dataset.
-// No dimension marked [ASSUMED] is a verified AEON site measurement.
-// ============================================================================
-
 #include <array>
 #include <cmath>
 
@@ -122,6 +115,12 @@ inline constexpr float GATE_CLUSTER_SETBACK_M = 0.0f; // [DERIVED] Barrier at th
 inline constexpr float GATE_POST_PASS_STRAIGHT_M = 2.0f; // [ASSUMED] Straight travel distance after the barrier before turning.
 inline constexpr float ENTRY_GATE_X_M = RAMP_END_X_M + GATE_CLUSTER_SETBACK_M; // [DERIVED] Shared gate plane inside B1.
 inline constexpr float CONNECTOR_X_M = ENTRY_GATE_X_M + GATE_POST_PASS_STRAIGHT_M; // [DERIVED] Turn point two metres beyond the gate.
+// Lateral line where an outbound car crosses from its aisle track into the
+// shared exit lane. It sits inside the west perimeter lane, east of the nose of
+// a car queued at the gate (ENTRY_GATE_X_M + CAR_LENGTH_M/2) and west of the
+// parked bays that reach the west edge of the core (CORE_MIN_X_M), so the turn
+// clears both without leaving the basement.
+inline constexpr float EXIT_LANE_MERGE_X_M = ZONE_MIN_X_M + 3.6f; // [DERIVED] -22.4 m, mid of the clear turn window.
 inline constexpr int COLUMN_GRID_X_COUNT = static_cast<int>(PARKING_CORE_LENGTH_X_M / COLUMN_SPACING_X_M); // [DERIVED] Five full 7.5 m spans.
 inline constexpr float COLUMN_GRID_REMAINDER_X_M = PARKING_CORE_LENGTH_X_M - COLUMN_GRID_X_COUNT * COLUMN_SPACING_X_M; // [DERIVED] 2.5 m final remainder.
 inline constexpr float SCENE_CENTER_X_M = (RAMP_START_X_M + ZONE_MAX_X_M) * 0.5f; // [DERIVED] Camera framing centre.
@@ -432,7 +431,14 @@ inline constexpr float MANUAL_TURN_SPEED_RAD_S = 1.55f; // [ASSUMED] User-contro
 inline constexpr float PARKING_DWELL_MIN_SECONDS = 90.0f; // [ASSUMED] Random demo dwell lower bound, not a real customer stay.
 inline constexpr float PARKING_DWELL_MAX_SECONDS = 120.0f; // [ASSUMED] Random demo dwell upper bound, not a real customer stay.
 inline constexpr float SPAWN_INTERVAL_SECONDS = 1.5f; // [ASSUMED] Demo arrival interval; supports FULL-state demonstration.
-inline constexpr int MAX_ACTIVE_AUTO_VEHICLES = 2; // [DEBUG] Limit traffic to 2 cars while fixing the basement routing.
+// Motorbike AI tuning (used by parking_world.h). Values mirror the car values
+// above: bikes move a little slower and stay for a shorter demo dwell.
+inline constexpr float BIKE_AI_SPEED_MPS = 3.0f; // [ASSUMED] Animation speed.
+inline constexpr float BIKE_AI_ARRIVAL_EPSILON_M = 0.18f; // [ASSUMED] Waypoint arrival tolerance.
+inline constexpr float BIKE_AI_DWELL_MIN_S = 45.0f; // [ASSUMED] Random demo dwell lower bound.
+inline constexpr float BIKE_AI_DWELL_MAX_S = 120.0f; // [ASSUMED] Random demo dwell upper bound.
+inline constexpr float BIKE_AI_SPAWN_INTERVAL_S = 1.5f; // [ASSUMED] Demo arrival interval.
+inline constexpr int MAX_ACTIVE_AUTO_VEHICLES = 15; // Demo traffic cap; raised so all seven car models can appear.
 inline constexpr float ENTRY_GATE_PREOPEN_SECONDS = 0.35f; // [ASSUMED] Animation delay.
 inline constexpr float EXIT_PAYMENT_WAIT_SECONDS = 2.0f; // [ASSUMED] Demo wait to represent assisted mobile payment; no payment transaction is processed.
 inline constexpr float BARRIER_OPEN_DURATION_SECONDS = 4.0f; // [ASSUMED] Animation duration.

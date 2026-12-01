@@ -1,0 +1,8 @@
+﻿parking_world_tests.exe : AEON parking world test failed: Traffic did not fully clear; possible deadlock or stalled 
+state machine
+At line:15 char:1657
++ ...  $env:PATH; & ".\build-mingw-o1\parking_world_tests.exe" *> test_outp ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (AEON parking wo...d state machine:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 

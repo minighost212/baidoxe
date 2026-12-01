@@ -10,3 +10,8 @@
 *.sln
 *.slnx
 .vs/
+
+*.exe
+*.dll
+build-*/
+tmp_build/

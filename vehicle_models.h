@@ -28,8 +28,30 @@ namespace vehicle_models {
 enum class Model {
     ToyotaVios = 0,  // lofted mesh from car_model.h (drawn by Renderer::drawCar)
     VinFastVF3 = 1,  // boxy micro-SUV built from the part table below
+    // Imported showroom cars: real .obj meshes (obj_model.h) owned by
+    // ImportedCarFleet in car_assets.h. They have no part table; partsFor()
+    // returns empty for them and the scene draws them through the fleet.
+    Imported1 = 2,
+    Imported2 = 3,
+    Imported3 = 4,
+    Imported4 = 5,
+    Imported5 = 6,
 };
-inline constexpr int MODEL_COUNT = 2;
+inline constexpr int MODEL_COUNT = 7;
+// Number of imported .obj car types (everything after Vios/VF 3).
+inline constexpr int IMPORTED_COUNT = MODEL_COUNT - 2;
+
+// True for the OBJ-backed showroom cars (which are drawn by ImportedCarFleet
+// rather than by the procedural part tables).
+inline bool isImported(Model model) {
+    return static_cast<int>(model) >= static_cast<int>(Model::Imported1);
+}
+
+// 0-based slot into the imported fleet for an imported model, -1 otherwise.
+inline int importedIndex(Model model) {
+    const int index = static_cast<int>(model) - static_cast<int>(Model::Imported1);
+    return (index >= 0 && index < IMPORTED_COUNT) ? index : -1;
+}
 
 // Public body dimensions in metres.
 struct Spec {
@@ -40,28 +62,59 @@ struct Spec {
 inline Spec specFor(Model model) {
     switch (model) {
     case Model::VinFastVF3: return {"VinFast VF 3", 3.190f, 1.679f, 1.622f, 2.075f};
+    // Imported showroom cars. `length` is the only figure the renderer uses:
+    // normaliseVehicle() scales each mesh so its body measures exactly this
+    // long. The width includes the door mirrors (the .obj bounding box does).
+    case Model::Imported1: return {"Lamborghini Aventador", 4.780f, 2.250f, 1.150f, 2.700f};
+    case Model::Imported2: return {"Imported Car 2", 4.600f, 1.980f, 1.290f, 2.600f};
+    case Model::Imported3: return {"Imported Car 3", 4.400f, 1.860f, 1.290f, 2.550f};
+    case Model::Imported4: return {"Imported Car 4", 4.850f, 1.960f, 1.320f, 2.750f};
+    case Model::Imported5: return {"Imported Car 5", 4.450f, 1.790f, 1.260f, 2.600f};
     case Model::ToyotaVios: break;
     }
     return {"Toyota Vios", 4.41f, 1.74f, 1.48f, 2.55f};
 }
 
 // Which car type the n-th spawned car is. Deterministic (no random numbers) so
-// simulation tests stay repeatable: odd ids are VF 3, even ids are Vios.
+// simulation tests stay repeatable: the seven types cycle with the vehicle id.
 inline Model modelForVehicleId(int id) {
-    return (id % 2 != 0) ? Model::VinFastVF3 : Model::ToyotaVios;
+    const int count = MODEL_COUNT;
+    const int slot = ((id % count) + count) % count;
+    return static_cast<Model>(slot);
 }
 
 // Paint used for ordinary traffic. Vios keeps the original silver; VF 3 cycles
-// through a few of its factory-style colours (the first one is white).
+// through a few of its factory-style colours; each imported showroom car has a
+// small palette of its own, keyed by the vehicle id so a row of parked cars is
+// not all one colour.
 inline glm::vec3 bodyColorForVehicle(Model model, int id) {
-    if (model != Model::VinFastVF3) return glm::vec3(0.72f, 0.74f, 0.77f);
-    static const glm::vec3 palette[4] = {
-        glm::vec3(0.94f, 0.95f, 0.96f),  // white
-        glm::vec3(0.96f, 0.80f, 0.12f),  // yellow
-        glm::vec3(0.45f, 0.72f, 0.90f),  // sky blue
-        glm::vec3(0.60f, 0.62f, 0.65f),  // grey
-    };
-    return palette[(id / 2) % 4];
+    switch (model) {
+    case Model::ToyotaVios:
+        return glm::vec3(0.72f, 0.74f, 0.77f);
+    case Model::VinFastVF3: {
+        static const glm::vec3 palette[4] = {
+            glm::vec3(0.94f, 0.95f, 0.96f),  // white
+            glm::vec3(0.96f, 0.80f, 0.12f),  // yellow
+            glm::vec3(0.45f, 0.72f, 0.90f),  // sky blue
+            glm::vec3(0.60f, 0.62f, 0.65f),  // grey
+        };
+        return palette[(id / 2) % 4];
+    }
+    default: {
+        static const glm::vec3 palette[6] = {
+            glm::vec3(0.86f, 0.35f, 0.05f),  // orange
+            glm::vec3(0.62f, 0.06f, 0.08f),  // deep red
+            glm::vec3(0.09f, 0.28f, 0.62f),  // royal blue
+            glm::vec3(0.10f, 0.11f, 0.13f),  // black
+            glm::vec3(0.88f, 0.89f, 0.90f),  // pearl white
+            glm::vec3(0.30f, 0.33f, 0.36f),  // graphite
+        };
+        static const int base[IMPORTED_COUNT] = {0, 2, 1, 3, 4};
+        const int index = importedIndex(model);
+        if (index < 0) return glm::vec3(0.72f, 0.74f, 0.77f);
+        return palette[(base[index] + id) % 6];
+    }
+    }
 }
 
 // --------------------------------------------------------------- part tables
@@ -77,6 +130,10 @@ struct Part {
     float tiltZ = 0.0f;       // Box only: lean about local Z (radians, + leans backwards)
     bool useBodyColor = false;
     glm::vec3 color{0.0f};
+    // Cylinder only: a road wheel spins about its own axis (a -> b) and the
+    // front pair also steers about local Y. Everything else is rigid.
+    bool isWheel = false;
+    bool wheelFront = false;
 };
 
 namespace detail {
@@ -108,6 +165,14 @@ inline void cylinder(std::vector<Part>& parts, const glm::vec3& from, const glm:
     p.radius = radius;
     p.color = color;
     parts.push_back(p);
+}
+// A road wheel: a cylinder that rolls about its own axis (from -> to) and,
+// when `front` is set, also steers about the car's vertical axis.
+inline void wheel(std::vector<Part>& parts, const glm::vec3& from, const glm::vec3& to,
+                  float radius, const glm::vec3& color, bool front) {
+    cylinder(parts, from, to, radius, color);
+    parts.back().isWheel = true;
+    parts.back().wheelFront = front;
 }
 } // namespace detail
 
@@ -174,12 +239,13 @@ inline const std::vector<Part>& vf3Parts() {
 
         // ---- wheels
         for (float ax : {axleFront, axleRear}) {
+            const bool front = ax > 0.0f;
             for (float s : {1.0f, -1.0f}) {
                 const float z = s * wheelZ;
-                detail::cylinder(p, glm::vec3(ax, wheelR, z - wheelHalfW),
-                                 glm::vec3(ax, wheelR, z + wheelHalfW), wheelR, tire);
-                detail::cylinder(p, glm::vec3(ax, wheelR, z - wheelHalfW - 0.008f),
-                                 glm::vec3(ax, wheelR, z + wheelHalfW + 0.008f), 0.17f, hub);
+                detail::wheel(p, glm::vec3(ax, wheelR, z - wheelHalfW),
+                              glm::vec3(ax, wheelR, z + wheelHalfW), wheelR, tire, front);
+                detail::wheel(p, glm::vec3(ax, wheelR, z - wheelHalfW - 0.008f),
+                              glm::vec3(ax, wheelR, z + wheelHalfW + 0.008f), 0.17f, hub, front);
             }
         }
         return p;
