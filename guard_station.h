@@ -43,4 +43,6 @@ private:
     float islandHeight_ = 0.20f;
     float entryBarrierX_;
     float exitBarrierX_;
+    float centerZ_ = 0.0f;   // Trục Z của cụm gác chắn (theo trục giữa của con dốc).
+    float barrierOffsetZ_ = 0.32f; // Lệch Z của hai cánh barie so với trục giữa.
 };

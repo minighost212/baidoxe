@@ -104,9 +104,13 @@ inline constexpr float ZONE_MAX_Z_M = ZONE_WIDTH_Z_M * 0.5f; // [DERIVED] +22 m.
 inline constexpr std::array<float, MODULE_COUNT_Z> AISLE_CENTER_Z_M = {
     -PARKING_CORE_WIDTH_Z_M * 0.25f, PARKING_CORE_WIDTH_Z_M * 0.25f
 }; // [DERIVED] Aisle centre positions at -7.75 m and +7.75 m.
+// Dịch toàn bộ con dốc (ramp + cổng + lane) để TRỤC GIỮA của nó trùng với
+// giữa 2 làn có vẽ mũi tên của aisle phía nam, tức cổng hầm nằm chính giữa
+// hai mũi tên.
+inline constexpr float RAMP_CENTERLINE_Z_M = AISLE_CENTER_Z_M[1]; // [DERIVED] = +7.75 m.
 inline constexpr float INBOUND_LANE_OFFSET_M = AISLE_W_M * 0.25f; // [DERIVED] Two directional tracks inside each 5.5 m aisle.
-inline constexpr float ENTRY_LANE_CENTER_Z_M = -RAMP_LANE_W_M * 0.5f; // [DERIVED] Entry lane centre in the paired 7 m ramp.
-inline constexpr float EXIT_LANE_CENTER_Z_M = RAMP_LANE_W_M * 0.5f; // [DERIVED] Exit lane centre in the paired 7 m ramp.
+inline constexpr float ENTRY_LANE_CENTER_Z_M = RAMP_CENTERLINE_Z_M - RAMP_LANE_W_M * 0.5f; // [DERIVED] Entry lane centre in the paired 7 m ramp.
+inline constexpr float EXIT_LANE_CENTER_Z_M = RAMP_CENTERLINE_Z_M + RAMP_LANE_W_M * 0.5f; // [DERIVED] Exit lane centre in the paired 7 m ramp.
 inline constexpr float RAMP_TOTAL_WIDTH_Z_M = 2.0f * RAMP_LANE_W_M; // [DERIVED] Two separated 3.5 m lanes.
 inline constexpr float RAMP_LENGTH_X_M = RAMP_VERTICAL_DROP_M / RAMP_SLOPE; // [DERIVED] 3.5 / 0.12 = 29.1667 m.
 inline constexpr float RAMP_START_X_M = ZONE_MIN_X_M - RAMP_LENGTH_X_M; // [DERIVED] Upper end of the ramp.
@@ -114,7 +118,7 @@ inline constexpr float RAMP_END_X_M = ZONE_MIN_X_M; // [DERIVED] Ramp meets B1 a
 inline constexpr float RAMP_MID_X_M = (RAMP_START_X_M + RAMP_END_X_M) * 0.5f; // [DERIVED]
 inline constexpr float RAMP_MID_Y_M = (GROUND_LEVEL_Y_M + FLOOR_HEIGHT_B1_M) * 0.5f; // [DERIVED] Midpoint between ground and B1.
 inline const float RAMP_ANGLE_RAD = -std::atan(RAMP_SLOPE); // [DERIVED] Downward from west to east; runtime constant because C++17 std::atan is not constexpr.
-inline constexpr float GATE_CLUSTER_SETBACK_M = 3.0f; // [ASSUMED] Move the gate assembly inside the basement, clear of the ramp foot.
+inline constexpr float GATE_CLUSTER_SETBACK_M = 0.0f; // [DERIVED] Barrier at the ramp foot (RAMP_END_X_M).
 inline constexpr float GATE_POST_PASS_STRAIGHT_M = 2.0f; // [ASSUMED] Straight travel distance after the barrier before turning.
 inline constexpr float ENTRY_GATE_X_M = RAMP_END_X_M + GATE_CLUSTER_SETBACK_M; // [DERIVED] Shared gate plane inside B1.
 inline constexpr float CONNECTOR_X_M = ENTRY_GATE_X_M + GATE_POST_PASS_STRAIGHT_M; // [DERIVED] Turn point two metres beyond the gate.

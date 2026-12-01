@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <string>
+#include <utility>
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -176,9 +177,9 @@ inline void AeonMallExterior::drawGround() const {
     // Split the terrain around the descending ramp so its opening stays clear.
     drawGroundPatch(minX, apronStartX, minZ, maxZ);
     drawGroundPatch(apronStartX, AeonLayout::RAMP_END_X_M,
-                    minZ, -rampSideClearanceZ);
+                    minZ, AeonLayout::RAMP_CENTERLINE_Z_M - rampSideClearanceZ);
     drawGroundPatch(apronStartX, AeonLayout::RAMP_END_X_M,
-                    rampSideClearanceZ, maxZ);
+                    AeonLayout::RAMP_CENTERLINE_Z_M + rampSideClearanceZ, maxZ);
     drawGroundPatch(AeonLayout::RAMP_END_X_M, maxX, minZ, maxZ);
 }
 
@@ -519,14 +520,14 @@ inline void BasementRamp::drawDeck(float upperLevelY, float lowerLevelY) const {
     renderer_.drawOrientedBox(
         glm::vec3(AeonLayout::RAMP_MID_X_M,
                   midY - AeonLayout::RAMP_SLAB_THICKNESS_M * AeonLayout::GEOMETRY_HALF_RATIO,
-                  AeonLayout::WORLD_ORIGIN_Z_M),
+                  AeonLayout::RAMP_CENTERLINE_Z_M),
         glm::vec3(AeonLayout::RAMP_LENGTH_X_M, AeonLayout::RAMP_SLAB_THICKNESS_M,
                   AeonLayout::RAMP_TOTAL_WIDTH_Z_M), rampAngle, asphalt);
 
     renderer_.drawBox(
         glm::vec3(AeonLayout::RAMP_START_X_M - AeonLayout::RAMP_APRON_LENGTH_M * AeonLayout::GEOMETRY_HALF_RATIO,
                   upperLevelY - AeonLayout::RAMP_SLAB_THICKNESS_M,
-                  AeonLayout::WORLD_ORIGIN_Z_M),
+                  AeonLayout::RAMP_CENTERLINE_Z_M),
         glm::vec3(AeonLayout::RAMP_APRON_LENGTH_M, AeonLayout::RAMP_SLAB_THICKNESS_M,
                   AeonLayout::RAMP_TOTAL_WIDTH_Z_M + AeonLayout::RAMP_APRON_EXTRA_WIDTH_M),
         glm::vec3(0.25f, 0.27f, 0.29f));
@@ -534,7 +535,7 @@ inline void BasementRamp::drawDeck(float upperLevelY, float lowerLevelY) const {
     renderer_.drawOrientedBox(
         glm::vec3(AeonLayout::RAMP_MID_X_M,
                   midY + AeonLayout::RAMP_EDGE_WALL_HEIGHT_M * AeonLayout::GEOMETRY_HALF_RATIO,
-                  AeonLayout::WORLD_ORIGIN_Z_M),
+                  AeonLayout::RAMP_CENTERLINE_Z_M),
         glm::vec3(AeonLayout::RAMP_LENGTH_X_M, AeonLayout::RAMP_EDGE_WALL_HEIGHT_M,
                   AeonLayout::RAMP_EDGE_WALL_THICKNESS_M),
         rampAngle, glm::vec3(0.43f, 0.45f, 0.47f));
@@ -550,7 +551,7 @@ inline void BasementRamp::drawRetainingWalls(float upperLevelY, float lowerLevel
     const glm::vec3 capColor(0.72f, 0.72f, 0.69f);
 
     for (const float side : {-1.0f, 1.0f}) {
-        const float wallZ = side * wallOffsetZ;
+        const float wallZ = AeonLayout::RAMP_CENTERLINE_Z_M + side * wallOffsetZ;
         renderer_.drawOrientedBox(
             glm::vec3(AeonLayout::RAMP_MID_X_M, midY + wallHeight * AeonLayout::GEOMETRY_HALF_RATIO, wallZ),
             glm::vec3(AeonLayout::RAMP_LENGTH_X_M, wallHeight,
@@ -609,7 +610,7 @@ inline void BasementRamp::drawSafetyMarkings(float upperLevelY, float lowerLevel
         AeonLayout::RAMP_LENGTH_X_M / AeonLayout::RAMP_SAFETY_STRIPE_SPACING_M);
     const float stripeBaseY = AeonLayout::RAMP_EDGE_WALL_HEIGHT_M;
     for (const float side : {-1.0f, 1.0f}) {
-        const float wallFaceZ = side * (AeonLayout::RAMP_TOTAL_WIDTH_Z_M * AeonLayout::GEOMETRY_HALF_RATIO -
+        const float wallFaceZ = AeonLayout::RAMP_CENTERLINE_Z_M + side * (AeonLayout::RAMP_TOTAL_WIDTH_Z_M * AeonLayout::GEOMETRY_HALF_RATIO -
                                         AeonLayout::RAMP_STRIPE_FACE_OFFSET_M);
         // Continuous black band on the retaining wall face.
         const glm::mat4 band =
@@ -633,7 +634,7 @@ inline void BasementRamp::drawSafetyMarkings(float upperLevelY, float lowerLevel
                         stripeBaseY +
                         AeonLayout::RAMP_SAFETY_STRIPE_HEIGHT_M * AeonLayout::GEOMETRY_HALF_RATIO;
         for (const float side : {-1.0f, 1.0f}) {
-            const float wallFaceZ = side * (AeonLayout::RAMP_TOTAL_WIDTH_Z_M * AeonLayout::GEOMETRY_HALF_RATIO -
+            const float wallFaceZ = AeonLayout::RAMP_CENTERLINE_Z_M + side * (AeonLayout::RAMP_TOTAL_WIDTH_Z_M * AeonLayout::GEOMETRY_HALF_RATIO -
                                             AeonLayout::RAMP_STRIPE_FACE_OFFSET_M);
             const glm::mat4 stripeModel =
                 glm::translate(glm::mat4(1.0f), glm::vec3(x, y, wallFaceZ + side * 0.0006f)) *
@@ -658,11 +659,11 @@ inline void BasementRamp::drawEntrancePortal(float upperLevelY) const {
 
     for (const float side : {-1.0f, 1.0f}) {
         renderer_.drawBox(
-            glm::vec3(portalX, upperLevelY, side * pierZ),
+            glm::vec3(portalX, upperLevelY, AeonLayout::RAMP_CENTERLINE_Z_M + side * pierZ),
             glm::vec3(AeonLayout::ENTRANCE_PORTAL_DEPTH_M, clearHeight, pierWidth), concrete);
     }
     renderer_.drawBox(
-        glm::vec3(portalX, upperLevelY + clearHeight, AeonLayout::WORLD_ORIGIN_Z_M),
+        glm::vec3(portalX, upperLevelY + clearHeight, AeonLayout::RAMP_CENTERLINE_Z_M),
         glm::vec3(AeonLayout::ENTRANCE_PORTAL_DEPTH_M,
                   AeonLayout::ENTRANCE_PORTAL_HEADER_HEIGHT_M,
                   clearWidth + 2.0f * pierWidth), glm::vec3(0.53f, 0.55f, 0.57f));
@@ -670,7 +671,7 @@ inline void BasementRamp::drawEntrancePortal(float upperLevelY) const {
         glm::vec3(portalX - AeonLayout::ENTRANCE_PORTAL_DEPTH_M * AeonLayout::GEOMETRY_HALF_RATIO -
                       AeonLayout::ENTRANCE_FASCIA_FACE_GAP_M,
                   upperLevelY + clearHeight + AeonLayout::RAMP_FASCIA_VERTICAL_OFFSET_M,
-                  AeonLayout::WORLD_ORIGIN_Z_M),
+                  AeonLayout::RAMP_CENTERLINE_Z_M),
         glm::vec3(AeonLayout::ENTRANCE_FASCIA_THICKNESS_M,
                   AeonLayout::ENTRANCE_FASCIA_HEIGHT_M,
                   AeonLayout::ENTRANCE_FASCIA_WIDTH_M), glm::vec3(0.73f, 0.08f, 0.43f));
@@ -906,22 +907,26 @@ inline void SceneRenderer::drawShell(float floorY) {
     }
 
     // Tường bao phía Tây (có cửa mở ra dốc xe, 2 tông màu)
-    const float westWallSegmentLength =
-        (AeonLayout::ZONE_WIDTH_Z_M - AeonLayout::RAMP_TOTAL_WIDTH_Z_M) * AeonLayout::GEOMETRY_HALF_RATIO;
-    const float westLowerWallCenterZ = AeonLayout::ZONE_MIN_Z_M + westWallSegmentLength * AeonLayout::GEOMETRY_HALF_RATIO;
-    const float westUpperWallCenterZ = AeonLayout::RAMP_TOTAL_WIDTH_Z_M * AeonLayout::GEOMETRY_HALF_RATIO +
-                                       westWallSegmentLength * AeonLayout::GEOMETRY_HALF_RATIO;
-    for (const float wCenterZ : {westLowerWallCenterZ, westUpperWallCenterZ}) {
+    const float rampMinZ = AeonLayout::RAMP_CENTERLINE_Z_M - AeonLayout::RAMP_TOTAL_WIDTH_Z_M * AeonLayout::GEOMETRY_HALF_RATIO;
+    const float rampMaxZ = AeonLayout::RAMP_CENTERLINE_Z_M + AeonLayout::RAMP_TOTAL_WIDTH_Z_M * AeonLayout::GEOMETRY_HALF_RATIO;
+    const float westLowerWallLength = rampMinZ - AeonLayout::ZONE_MIN_Z_M;
+    const float westUpperWallLength = AeonLayout::ZONE_MAX_Z_M - rampMaxZ;
+    const float westLowerWallCenterZ = AeonLayout::ZONE_MIN_Z_M + westLowerWallLength * AeonLayout::GEOMETRY_HALF_RATIO;
+    const float westUpperWallCenterZ = rampMaxZ + westUpperWallLength * AeonLayout::GEOMETRY_HALF_RATIO;
+    for (const auto& wall : {std::make_pair(westLowerWallCenterZ, westLowerWallLength),
+                             std::make_pair(westUpperWallCenterZ, westUpperWallLength)}) {
+        const float wCenterZ = wall.first;
+        const float wLength = wall.second;
         renderer_.drawBox(glm::vec3(AeonLayout::ZONE_MIN_X_M, floorY, wCenterZ),
-                          glm::vec3(AeonLayout::WALL_THICKNESS_M, splitH, westWallSegmentLength), wallLowerColor);
+                          glm::vec3(AeonLayout::WALL_THICKNESS_M, splitH, wLength), wallLowerColor);
         renderer_.drawBox(glm::vec3(AeonLayout::ZONE_MIN_X_M, floorY + splitH, wCenterZ),
-                          glm::vec3(AeonLayout::WALL_THICKNESS_M, upperH, westWallSegmentLength), wallUpperColor);
+                          glm::vec3(AeonLayout::WALL_THICKNESS_M, upperH, wLength), wallUpperColor);
         {
             const glm::vec3 c(AeonLayout::ZONE_MIN_X_M + AeonLayout::WALL_THICKNESS_M + 0.0005f,
                               floorY + splitH - 0.006f, wCenterZ);
             const glm::mat4 m = glm::translate(glm::mat4(1.0f), c) *
                                 glm::rotate(glm::mat4(1.0f), glm::radians(-90.0f), glm::vec3(0.0f, 0.0f, 1.0f)) *
-                                glm::scale(glm::mat4(1.0f), glm::vec3(0.012f, 1.0f, westWallSegmentLength));
+                                glm::scale(glm::mat4(1.0f), glm::vec3(0.012f, 1.0f, wLength));
             renderer_.draw(renderer_.quadMesh(), m, wallStripeColor);
         }
     }

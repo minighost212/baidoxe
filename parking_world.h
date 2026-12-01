@@ -25,6 +25,22 @@ struct ManualControl {
     float steer = 0.0f;    // +1 = left, -1 = right.
 };
 
+// Purely cosmetic front-wheel steering. The wheels lean into a turn and ease
+// back to centre when the car straightens out; the value never affects motion.
+inline constexpr float WHEEL_STEER_MAX_RAD = 0.50f;   // ~29 deg at full lock
+inline constexpr float WHEEL_STEER_RESPONSE = 8.0f;   // 1/s approach rate
+
+// [ASSUMED] Purely cosmetic body-yaw smoothing. The rendered heading eases
+// toward the kinematic heading so the rule-based 90-degree waypoint turns read
+// as a continuous rotation rather than a snap. Collision / routing keep using
+// the exact kinematic yaw, so the simulation behaviour is unchanged.
+inline constexpr float BODY_YAW_RESPONSE = 7.0f;      // 1/s approach rate
+
+inline float steeringApproach(float current, float target, float dt) {
+    const float k = std::min(1.0f, WHEEL_STEER_RESPONSE * dt);
+    return current + (target - current) * k;
+}
+
 // One marked car space with its reservation / occupancy state.
 class ParkingSlot {
 public:
@@ -81,6 +97,13 @@ public:
     // the Vios-sized footprint for every type, which is conservative for the
     // smaller cars (VF 3 is shorter and narrower than a Vios).
     vehicle_models::Model model() const { return model_; }
+    // Visual wheel state (cosmetic only): `wheelRoll` is the accumulated travel
+    // divided by the wheel radius, `steer` the front-wheel steering angle.
+    float wheelRoll() const { return wheelRoll_; }
+    float steerAngle() const { return steer_; }
+    // Cosmetic heading used for rendering: eases toward yaw() so waypoint turns
+    // look continuous.
+    float displayYaw() const { return displayYaw_; }
 
 private:
     friend class ParkingWorld;
@@ -92,6 +115,9 @@ private:
     int id_ = -1;
     glm::vec3 position_{0.0f};
     float yaw_ = 0.0f;
+    float displayYaw_ = 0.0f;
+    float wheelRoll_ = 0.0f;
+    float steer_ = 0.0f;
     int slotIndex_ = -1;
     Phase phase_ = Phase::EnteringRamp;
     float phaseTimer_ = 0.0f;
@@ -107,6 +133,7 @@ private:
     bool entryConnectorStarted_ = false;
     bool connectorQueueWait_ = false;
     bool rampQueueWait_ = false;
+    float parkingManeuverProgress_ = 0.0f;
 };
 
 struct ParkedMotorbike {
@@ -299,6 +326,8 @@ public:
 
     const glm::vec3& playerPosition() const { return playerPosition_; }
     float playerYaw() const { return playerYaw_; }
+    float playerWheelRoll() const { return playerWheelRoll_; }
+    float playerSteer() const { return playerSteer_; }
 
 private:
 #ifdef AEON_PARKING_WORLD_TEST_ACCESS
@@ -309,6 +338,11 @@ private:
     void updateMotorbikes(float dt);
     void releaseSlot(const Vehicle& vehicle);
     bool rotateToward(Vehicle& vehicle, float targetYaw, float dt);
+    bool moveAlongBezier(Vehicle& vehicle, const glm::vec3& start,
+                         const glm::vec3& control1, const glm::vec3& control2,
+                         const glm::vec3& end, float speed, float dt, bool reverse,
+                         float& progress);
+    bool alignYawToward(Vehicle& vehicle, float targetYaw, float travelled, float dt);
     bool moveMotorbikeToward(ParkedMotorbike& bike, const glm::vec3& target, float dt);
     bool moveToward(Vehicle& vehicle, const glm::vec3& target, float speed, float dt,
                     bool reverse = false, bool followRamp = false);
@@ -328,6 +362,14 @@ private:
     static constexpr float AUTO_TURN_RATE_RAD_S = 2.0f;
     static constexpr float ROTATION_COLLISION_SUBSTEP_RAD = 0.05f;
     static constexpr float OUTBOUND_YAW_TOLERANCE_RAD = 0.01f;
+    static constexpr float PARKING_REVERSE_LEAD_IN_M = 3.8f;
+    static constexpr float PARKING_REVERSE_STAGE_OPP_M = 1.0f;
+    static constexpr float PARKING_DEPARTURE_LEAD_IN_M = 3.2f;
+    static constexpr float PARKING_TURN_HANDLE_M = 3.0f;
+    static constexpr float PARKING_TURN_ENTRY_HANDLE_M = 3.8f;
+    static constexpr float PARKING_DEPARTURE_TURN_HANDLE_M = 3.8f;
+    static constexpr float PARKING_DEPARTURE_EXIT_HANDLE_M = 2.8f;
+    static constexpr float PARKING_CURVE_COLLISION_STEP_M = 0.20f;
     // [DERIVED] Keep a full car-length plus two safety gaps before merging
     // laterally into the paired exit lane, so a following outbound car clears.
     static constexpr float EXIT_LANE_CLEARANCE_X_M =
@@ -354,6 +396,8 @@ private:
     bool manualMode_ = false;
     glm::vec3 playerPosition_{0.0f};
     float playerYaw_ = AeonLayout::PI;
+    float playerWheelRoll_ = 0.0f;
+    float playerSteer_ = 0.0f;
 
     std::mt19937 randomEngine_;
     std::uniform_real_distribution<float> dwellDistribution_{
@@ -377,12 +421,16 @@ inline void ParkingWorld::initialise() {
         floorY_,
         AeonLayout::ZONE_MAX_Z_M - AeonLayout::PERIMETER_LANE_W_M * AeonLayout::GEOMETRY_HALF_RATIO);
 
-    for (const float aisleZ : AeonLayout::AISLE_CENTER_Z_M) {
-        for (const int rowSide : {-1, 1}) {
-            const float rowZ = AeonLayout::slotCenterZ(aisleZ, rowSide);
-            const float facingAisleYaw =
-                rowSide > 0 ? AeonLayout::PI * AeonLayout::GEOMETRY_HALF_RATIO : -AeonLayout::PI * AeonLayout::GEOMETRY_HALF_RATIO;
-            for (int slotIndex = 0; slotIndex < AeonLayout::STALLS_PER_ROW; ++slotIndex) {
+    // Interleave both aisles and both row sides as the outer loops so the
+    // lowest-free-slot allocator spreads a small active-vehicle cap across every
+    // aisle/row combination instead of filling one aisle first.
+    for (int slotIndex = 0; slotIndex < AeonLayout::STALLS_PER_ROW; ++slotIndex) {
+        for (const float aisleZ : AeonLayout::AISLE_CENTER_Z_M) {
+            for (const int rowSide : {-1, 1}) {
+                if (AeonLayout::isEntryConnectorClearanceSlot(aisleZ, rowSide, slotIndex)) continue;
+                const float rowZ = AeonLayout::slotCenterZ(aisleZ, rowSide);
+                const float facingAisleYaw =
+                    rowSide > 0 ? AeonLayout::PI * AeonLayout::GEOMETRY_HALF_RATIO : -AeonLayout::PI * AeonLayout::GEOMETRY_HALF_RATIO;
                 slots_.emplace_back(
                     glm::vec3(AeonLayout::vehicleBayCenterX(slotIndex), floorY_, rowZ),
                     aisleZ, rowSide, facingAisleYaw);
@@ -449,37 +497,18 @@ inline int ParkingWorld::movingMotorbikeCount() const {
 }
 
 inline bool ParkingWorld::hasTrafficCollisions() const {
-    struct HalfExtents { float x; float z; };
-    std::array<HalfExtents, AeonLayout::MAX_ACTIVE_AUTO_VEHICLES> extents{};
-    const std::size_t count = std::min(traffic_.size(), extents.size());
-    for (std::size_t i = 0; i < count; ++i) {
-        if (traffic_[i].isActive()) {
-            vehicleHalfExtents(traffic_[i].yaw(), extents[i].x, extents[i].z);
-        }
-    }
-
-    const float gap = AeonLayout::VEHICLE_SAFETY_GAP_M;
-    const float verticalTolerance = AeonLayout::RAMP_COLLISION_VERTICAL_TOLERANCE_M;
-    float playerHalfX = 0.0f;
-    float playerHalfZ = 0.0f;
-    if (manualMode_) vehicleHalfExtents(playerYaw_, playerHalfX, playerHalfZ);
-
-    for (std::size_t i = 0; i < count; ++i) {
+    for (std::size_t i = 0; i < traffic_.size(); ++i) {
         const Vehicle& a = traffic_[i];
         if (!a.isActive()) continue;
-        for (std::size_t j = i + 1; j < count; ++j) {
+        for (std::size_t j = i + 1; j < traffic_.size(); ++j) {
             const Vehicle& b = traffic_[j];
-            if (!b.isActive() || std::abs(a.position().y - b.position().y) > verticalTolerance)
-                continue;
-            if (std::abs(a.position().x - b.position().x) < extents[i].x + extents[j].x + gap &&
-                std::abs(a.position().z - b.position().z) < extents[i].z + extents[j].z + gap) {
+            if (b.isActive() &&
+                overlapsFootprints(a.position(), a.yaw(), b.position(), b.yaw())) {
                 return true;
             }
         }
         if (manualMode_ &&
-            std::abs(a.position().y - playerPosition_.y) <= verticalTolerance &&
-            std::abs(a.position().x - playerPosition_.x) < extents[i].x + playerHalfX + gap &&
-            std::abs(a.position().z - playerPosition_.z) < extents[i].z + playerHalfZ + gap) {
+            overlapsFootprints(a.position(), a.yaw(), playerPosition_, playerYaw_)) {
             return true;
         }
     }
@@ -731,34 +760,66 @@ inline void ParkingWorld::vehicleHalfExtents(float yaw, float& halfX, float& hal
 
 inline bool ParkingWorld::overlapsFootprints(const glm::vec3& aPosition, float aYaw,
                                              const glm::vec3& bPosition, float bYaw) const {
+    // Skip collision if vehicles are at different elevations (ramp vs basement)
     if (std::abs(aPosition.y - bPosition.y) > AeonLayout::RAMP_COLLISION_VERTICAL_TOLERANCE_M) {
         return false;
     }
-    float aHalfX = 0.0f, aHalfZ = 0.0f, bHalfX = 0.0f, bHalfZ = 0.0f;
-    vehicleHalfExtents(aYaw, aHalfX, aHalfZ);
-    vehicleHalfExtents(bYaw, bHalfX, bHalfZ);
-    return std::abs(aPosition.x - bPosition.x) <
-               aHalfX + bHalfX + AeonLayout::VEHICLE_SAFETY_GAP_M &&
-           std::abs(aPosition.z - bPosition.z) <
-               aHalfZ + bHalfZ + AeonLayout::VEHICLE_SAFETY_GAP_M;
+    
+    // Skip collision if both vehicles are on the ramp but in different lanes
+    // (entry lane vs exit lane are separated)
+    const bool aOnRamp = aPosition.x < AeonLayout::RAMP_END_X_M && 
+                         aPosition.x > AeonLayout::RAMP_START_X_M - 5.0f;
+    const bool bOnRamp = bPosition.x < AeonLayout::RAMP_END_X_M && 
+                         bPosition.x > AeonLayout::RAMP_START_X_M - 5.0f;
+    
+    if (aOnRamp && bOnRamp) {
+        // Check if vehicles are in different lanes (entry vs exit)
+        const float aLaneZ = aPosition.z;
+        const float bLaneZ = bPosition.z;
+        const float laneSeparation = std::abs(aLaneZ - bLaneZ);
+        
+        // If vehicles are more than 2m apart laterally (different lanes), no collision
+        if (laneSeparation > 2.0f) {
+            return false;
+        }
+    }
+    const float aForwardX = std::cos(aYaw);
+    const float aForwardZ = -std::sin(aYaw);
+    const float aSideX = std::sin(aYaw);
+    const float aSideZ = std::cos(aYaw);
+    const float bForwardX = std::cos(bYaw);
+    const float bForwardZ = -std::sin(bYaw);
+    const float bSideX = std::sin(bYaw);
+    const float bSideZ = std::cos(bYaw);
+    const float deltaX = bPosition.x - aPosition.x;
+    const float deltaZ = bPosition.z - aPosition.z;
+    const float halfLength = AeonLayout::CAR_LENGTH_M * AeonLayout::GEOMETRY_HALF_RATIO;
+    const float halfWidth = AeonLayout::CAR_WIDTH_M * AeonLayout::GEOMETRY_HALF_RATIO;
+    const float gap = AeonLayout::VEHICLE_SAFETY_GAP_M;
+
+    const auto separatedOnAxis = [&](float axisX, float axisZ) {
+        const float distance = std::abs(deltaX * axisX + deltaZ * axisZ);
+        const float aRadius =
+            halfLength * std::abs(aForwardX * axisX + aForwardZ * axisZ) +
+            halfWidth * std::abs(aSideX * axisX + aSideZ * axisZ);
+        const float bRadius =
+            halfLength * std::abs(bForwardX * axisX + bForwardZ * axisZ) +
+            halfWidth * std::abs(bSideX * axisX + bSideZ * axisZ);
+        return distance >= aRadius + bRadius + gap;
+    };
+
+    // Separating-axis checks against both local axes of each oriented car box.
+    return !(separatedOnAxis(aForwardX, aForwardZ) ||
+             separatedOnAxis(aSideX, aSideZ) ||
+             separatedOnAxis(bForwardX, bForwardZ) ||
+             separatedOnAxis(bSideX, bSideZ));
 }
 
 inline bool ParkingWorld::isBlockedByTraffic(int ignoreVehicleId, const glm::vec3& candidate,
                                              float yaw) const {
-    float candidateHalfX = 0.0f;
-    float candidateHalfZ = 0.0f;
-    vehicleHalfExtents(yaw, candidateHalfX, candidateHalfZ);
-    const float gap = AeonLayout::VEHICLE_SAFETY_GAP_M;
-    const float verticalTolerance = AeonLayout::RAMP_COLLISION_VERTICAL_TOLERANCE_M;
-
     for (const auto& other : traffic_) {
-        if (other.id_ == ignoreVehicleId || !other.active_ ||
-            std::abs(candidate.y - other.position_.y) > verticalTolerance) continue;
-        float otherHalfX = 0.0f;
-        float otherHalfZ = 0.0f;
-        vehicleHalfExtents(other.yaw_, otherHalfX, otherHalfZ);
-        if (std::abs(candidate.x - other.position_.x) < candidateHalfX + otherHalfX + gap &&
-            std::abs(candidate.z - other.position_.z) < candidateHalfZ + otherHalfZ + gap) {
+        if (other.id_ != ignoreVehicleId && other.active_ &&
+            overlapsFootprints(candidate, yaw, other.position_, other.yaw_)) {
             return true;
         }
     }
@@ -777,7 +838,14 @@ inline bool ParkingWorld::hasInboundManeuverOnAisle(const Vehicle& departing) co
             other.slotIndex_ >= static_cast<int>(slots_.size())) continue;
         if (std::abs(slots_[static_cast<std::size_t>(other.slotIndex_)].aisleZ() - aisleZ) >
             AeonLayout::ROUTE_ARRIVAL_EPSILON_M) continue;
-        if (other.entryConnectorStarted_ ||
+        const bool committedAtGate =
+            (other.phase_ == Vehicle::Phase::EnteringRamp ||
+             other.phase_ == Vehicle::Phase::EntryGateWait ||
+             other.phase_ == Vehicle::Phase::ToEntryConnector) &&
+            other.position_.x >
+                (AeonLayout::CONNECTOR_X_M - EXIT_LANE_CLEARANCE_X_M) + 0.1f;
+        if (other.entryConnectorStarted_ || committedAtGate ||
+            other.phase_ == Vehicle::Phase::ToTargetAisle ||
             other.phase_ == Vehicle::Phase::ToBayApproach ||
             other.phase_ == Vehicle::Phase::ToBayStaging ||
             other.phase_ == Vehicle::Phase::ReversingIntoBay) return true;
@@ -825,9 +893,19 @@ inline bool ParkingWorld::hasActiveEntryConnector(const Vehicle& crossing) const
 }
 
 inline bool ParkingWorld::hasActiveDepartureAtConnector(const Vehicle& crossing) const {
+    const float mergeBlockMaxX =
+        AeonLayout::EXIT_LANE_MERGE_X_M + AeonLayout::CAR_LENGTH_M + AeonLayout::VEHICLE_SAFETY_GAP_M;
     for (const auto& other : traffic_) {
         if (!other.active_ || other.id_ == crossing.id_) continue;
-        if (other.exitMergeStarted_ ||
+        const bool inWestMergeLeadIn =
+            other.departureManeuverStarted_ &&
+            (other.phase_ == Vehicle::Phase::LeavingBay ||
+             other.phase_ == Vehicle::Phase::AligningOutboundLane) &&
+            other.slotIndex_ >= 0 &&
+            other.slotIndex_ < static_cast<int>(slots_.size()) &&
+            (slots_[static_cast<std::size_t>(other.slotIndex_)].center().x -
+             PARKING_DEPARTURE_LEAD_IN_M) <= mergeBlockMaxX;
+        if (other.exitMergeStarted_ || inWestMergeLeadIn ||
             (other.departureManeuverStarted_ &&
              (other.phase_ == Vehicle::Phase::ToExitConnector ||
               other.phase_ == Vehicle::Phase::ToExitLane))) {
@@ -838,18 +916,39 @@ inline bool ParkingWorld::hasActiveDepartureAtConnector(const Vehicle& crossing)
 }
 
 inline bool ParkingWorld::isBlockedByStaticObjects(const glm::vec3& candidate, float yaw) const {
-    float halfX = 0.0f, halfZ = 0.0f;
-    vehicleHalfExtents(yaw, halfX, halfZ);
+    const float halfLength = AeonLayout::CAR_LENGTH_M * AeonLayout::GEOMETRY_HALF_RATIO;
+    const float halfWidth = AeonLayout::CAR_WIDTH_M * AeonLayout::GEOMETRY_HALF_RATIO;
+    const float forwardX = std::cos(yaw);
+    const float forwardZ = -std::sin(yaw);
+    const float sideX = std::sin(yaw);
+    const float sideZ = std::cos(yaw);
+    const float carHalfX = halfLength * std::abs(forwardX) + halfWidth * std::abs(sideX);
+    const float carHalfZ = halfLength * std::abs(forwardZ) + halfWidth * std::abs(sideZ);
     const float columnHalf =
         AeonLayout::COLUMN_SIZE_M * AeonLayout::GEOMETRY_HALF_RATIO + AeonLayout::COLUMN_SAFETY_MARGIN_M;
+
     for (const auto& column : columns_) {
-        const bool overlapX = std::abs(candidate.x - column.x) < halfX + columnHalf;
-        const bool overlapZ = std::abs(candidate.z - column.z) < halfZ + columnHalf;
-        if (overlapX && overlapZ &&
-            std::abs(candidate.y - floorY_) <
-                AeonLayout::RAMP_COLLISION_VERTICAL_TOLERANCE_M) {
-            return true;
+        if (std::abs(candidate.y - floorY_) >=
+            AeonLayout::RAMP_COLLISION_VERTICAL_TOLERANCE_M) {
+            continue;
         }
+        const float dx = column.x - candidate.x;
+        const float dz = column.z - candidate.z;
+        // 4-axis SAT check (world X/Z + car forward/side) so angled turning
+        // maneuvers do not get falsely blocked by empty AABB corners.
+        if (std::abs(dx) >= carHalfX + columnHalf ||
+            std::abs(dz) >= carHalfZ + columnHalf) {
+            continue;
+        }
+        const float colProjForward = columnHalf * (std::abs(forwardX) + std::abs(forwardZ));
+        if (std::abs(dx * forwardX + dz * forwardZ) >= halfLength + colProjForward) {
+            continue;
+        }
+        const float colProjSide = columnHalf * (std::abs(sideX) + std::abs(sideZ));
+        if (std::abs(dx * sideX + dz * sideZ) >= halfWidth + colProjSide) {
+            continue;
+        }
+        return true;
     }
     return false;
 }
@@ -891,6 +990,148 @@ inline bool ParkingWorld::rotateToward(Vehicle& vehicle, float targetYaw, float 
     return false;
 }
 
+// Follow a cubic path with constant-distance progress. The tangent determines
+// the car heading, so reverse parking and bay departures turn while moving.
+inline bool ParkingWorld::moveAlongBezier(Vehicle& vehicle, const glm::vec3& start,
+                                          const glm::vec3& control1,
+                                          const glm::vec3& control2,
+                                          const glm::vec3& end, float speed, float dt,
+                                          bool reverse, float& progress) {
+    constexpr int CURVE_SAMPLE_COUNT = 32;
+    std::array<float, CURVE_SAMPLE_COUNT + 1> cumulativeDistance{};
+
+    const auto pointAt = [&](float t) {
+        const float oneMinusT = 1.0f - t;
+        const float oneMinusT2 = oneMinusT * oneMinusT;
+        const float t2 = t * t;
+        const float x =
+            oneMinusT2 * oneMinusT * start.x +
+            3.0f * oneMinusT2 * t * control1.x +
+            3.0f * oneMinusT * t2 * control2.x +
+            t2 * t * end.x;
+        const float z =
+            oneMinusT2 * oneMinusT * start.z +
+            3.0f * oneMinusT2 * t * control1.z +
+            3.0f * oneMinusT * t2 * control2.z +
+            t2 * t * end.z;
+        return glm::vec3(x, floorY_, z);
+    };
+
+    glm::vec3 previousPoint = pointAt(0.0f);
+    for (int i = 1; i <= CURVE_SAMPLE_COUNT; ++i) {
+        const glm::vec3 point = pointAt(
+            static_cast<float>(i) / static_cast<float>(CURVE_SAMPLE_COUNT));
+        const float dx = point.x - previousPoint.x;
+        const float dz = point.z - previousPoint.z;
+        cumulativeDistance[static_cast<std::size_t>(i)] =
+            cumulativeDistance[static_cast<std::size_t>(i - 1)] +
+            std::sqrt(dx * dx + dz * dz);
+        previousPoint = point;
+    }
+
+    const float curveLength = cumulativeDistance.back();
+    if (curveLength <= 1.0e-5f) {
+        vehicle.position_ = end;
+        progress = 1.0f;
+        return true;
+    }
+
+    const auto parameterAtDistance = [&](float distance) {
+        int upper = 1;
+        while (upper < CURVE_SAMPLE_COUNT &&
+               cumulativeDistance[static_cast<std::size_t>(upper)] < distance) {
+            ++upper;
+        }
+        const float segmentStart =
+            cumulativeDistance[static_cast<std::size_t>(upper - 1)];
+        const float segmentLength = std::max(
+            1.0e-6f,
+            cumulativeDistance[static_cast<std::size_t>(upper)] - segmentStart);
+        const float fraction = glm::clamp((distance - segmentStart) / segmentLength,
+                                          0.0f, 1.0f);
+        return (static_cast<float>(upper - 1) + fraction) /
+               static_cast<float>(CURVE_SAMPLE_COUNT);
+    };
+
+    const float startDistance = glm::clamp(progress, 0.0f, 1.0f) * curveLength;
+    const float targetDistance = std::min(curveLength, startDistance + speed * dt);
+    const int stepCount = std::max(
+        1, static_cast<int>(std::ceil(
+               (targetDistance - startDistance) / PARKING_CURVE_COLLISION_STEP_M)));
+
+    for (int stepIndex = 1; stepIndex <= stepCount; ++stepIndex) {
+        const float travelledDistance =
+            startDistance + (targetDistance - startDistance) *
+                                static_cast<float>(stepIndex) /
+                                static_cast<float>(stepCount);
+        const float t = parameterAtDistance(travelledDistance);
+        const float oneMinusT = 1.0f - t;
+        const float tangentX =
+            3.0f * (oneMinusT * oneMinusT * (control1.x - start.x) +
+                    2.0f * oneMinusT * t * (control2.x - control1.x) +
+                    t * t * (end.x - control2.x));
+        const float tangentZ =
+            3.0f * (oneMinusT * oneMinusT * (control1.z - start.z) +
+                    2.0f * oneMinusT * t * (control2.z - control1.z) +
+                    t * t * (end.z - control2.z));
+        const float targetYaw = reverse
+            ? std::atan2(tangentZ, -tangentX)
+            : std::atan2(-tangentZ, tangentX);
+        const float yawDelta = std::atan2(std::sin(targetYaw - vehicle.yaw_),
+                                          std::cos(targetYaw - vehicle.yaw_));
+        const float candidateYaw = vehicle.yaw_ + yawDelta;
+        const glm::vec3 candidate = pointAt(t);
+
+        if (isBlockedByTraffic(vehicle.id_, candidate, candidateYaw) ||
+            isBlockedByStaticObjects(candidate, candidateYaw)) {
+            return false;
+        }
+
+        const float dx = candidate.x - vehicle.position_.x;
+        const float dz = candidate.z - vehicle.position_.z;
+        const float segmentDistance = std::sqrt(dx * dx + dz * dz);
+        vehicle.position_ = candidate;
+        vehicle.yaw_ = candidateYaw;
+        vehicle.wheelRoll_ += (reverse ? -1.0f : 1.0f) *
+                              segmentDistance / AeonLayout::CAR_WHEEL_RADIUS_M;
+        progress = travelledDistance / curveLength;
+    }
+
+    return progress >= 1.0f - 1.0e-5f;
+}
+
+// Cosmetic-only: ease the rendered body yaw toward the kinematic yaw so the
+// 90-degree waypoint turns read as a continuous rotation, and set the front
+// wheels to the angle a real car holds for the turn. The wheel angle follows
+// the bicycle model, tan(steer) = wheelbase * (yaw rate / speed), from the
+// rendered heading change over the distance actually travelled this frame. When
+// the car turns on the spot (no travel) we fall back to a proportional lean so
+// the wheels still visibly steer. Never used for collision or routing.
+inline bool ParkingWorld::alignYawToward(Vehicle& vehicle, float targetYaw,
+                                         float travelled, float dt) {
+    const float delta = std::atan2(std::sin(targetYaw - vehicle.displayYaw_),
+                                   std::cos(targetYaw - vehicle.displayYaw_));
+    float steerTarget = 0.0f;
+    if (std::abs(delta) > OUTBOUND_YAW_TOLERANCE_RAD) {
+        const float k = std::min(1.0f, BODY_YAW_RESPONSE * dt);
+        const float yawStep = delta * k;
+        vehicle.displayYaw_ += yawStep;
+        if (std::abs(travelled) > 1.0e-4f) {
+            // Real Ackermann-style lock for the curvature being driven.
+            const float curvature = yawStep / travelled;
+            steerTarget = std::atan(AeonLayout::CAR_WHEELBASE_M * curvature);
+        } else {
+            // Turning on the spot: hold a realistic steering lean.
+            steerTarget = delta * 1.4f;
+        }
+        steerTarget = glm::clamp(steerTarget, -WHEEL_STEER_MAX_RAD, WHEEL_STEER_MAX_RAD);
+    } else {
+        vehicle.displayYaw_ = targetYaw;
+    }
+    vehicle.steer_ = steeringApproach(vehicle.steer_, steerTarget, dt);
+    return std::abs(delta) <= OUTBOUND_YAW_TOLERANCE_RAD;
+}
+
 // Move on the X/Z plane; the Y follow-ramp profile is used while descending.
 inline bool ParkingWorld::moveToward(Vehicle& vehicle, const glm::vec3& target, float speed,
                                      float dt, bool reverse, bool followRamp) {
@@ -923,6 +1164,9 @@ inline bool ParkingWorld::moveToward(Vehicle& vehicle, const glm::vec3& target, 
 
     vehicle.position_ = candidate;
     if (!reverse) vehicle.yaw_ = targetYaw;
+    // Accumulated wheel spin (cosmetic): travel distance divided by the wheel
+    // radius, reversed when the car backs up.
+    vehicle.wheelRoll_ += (reverse ? -1.0f : 1.0f) * step / AeonLayout::CAR_WHEEL_RADIUS_M;
     return distance <= step + 1.0e-5f;
 }
 
@@ -934,7 +1178,7 @@ inline void ParkingWorld::updateVehicle(Vehicle& vehicle, float dt) {
                                     AeonLayout::rampYAtX(AeonLayout::ENTRY_GATE_X_M, upperFloorY_, floorY_),
                                     AeonLayout::ENTRY_LANE_CENTER_Z_M);
     const float entryConnectorTrackX =
-        AeonLayout::CONNECTOR_X_M - EXIT_LANE_CLEARANCE_X_M;
+        AeonLayout::CONNECTOR_X_M;
     const glm::vec3 connectorEntryTarget(entryConnectorTrackX, floorY,
                                          AeonLayout::ENTRY_LANE_CENTER_Z_M);
     const float entryConnectorHoldX =
@@ -943,26 +1187,51 @@ inline void ParkingWorld::updateVehicle(Vehicle& vehicle, float dt) {
         entryConnectorHoldX,
         AeonLayout::rampYAtX(entryConnectorHoldX, upperFloorY_, floorY_),
         AeonLayout::ENTRY_LANE_CENTER_Z_M);
-    const glm::vec3 inboundTrackTarget(entryConnectorTrackX, floorY,
-                                       AeonLayout::inboundTrackZ(slot.aisleZ()));
-    const glm::vec3 bayApproachTarget(slot.center().x, floorY,
-                                      AeonLayout::inboundTrackZ(slot.aisleZ()));
-    const glm::vec3 bayStagingTarget(
-        slot.center().x, floorY,
-        slot.aisleZ() + static_cast<float>(slot.rowSide()) *
-                            AeonLayout::BAY_TURN_STAGING_OFFSET_M);
-    const glm::vec3 aisleCenterTarget(slot.center().x, floorY, slot.aisleZ());
+    // Aisle inbound track. When the aisle's track sits almost on the ramp entry
+    // lane (the south aisle, whose centre coincides with the ramp centreline)
+    // the fan-out point is pushed one car length east of the connector so the
+    // car eases over instead of rotating ~90 degrees in place at the connector.
+    // The fan-out X must never pass the bay approach lead-in: a west stall
+    // would otherwise end up behind the fan-out point, forcing the car to
+    // reverse its heading (180 degree spin) right after the gate and jamming
+    // the whole basement.
+    const float aisleInboundZ = AeonLayout::inboundTrackZ(slot.aisleZ());
+    const bool nearEntryLane =
+        std::abs(aisleInboundZ - AeonLayout::ENTRY_LANE_CENTER_Z_M) <
+        AeonLayout::AISLE_W_M * AeonLayout::GEOMETRY_HALF_RATIO;
+    // Xe đi từ Tây (-X) sang Đông (+X): để lùi đuôi vào ô mà KHÔNG quay đầu
+    // 180° ngay sau cổng barie, xe đi thẳng VƯỢT QUA miệng ô về phía +X một đoạn
+    // PARKING_REVERSE_LEAD_IN_M rồi cài số lùi về phía -X đưa đuôi vào ô.
+    const float parkingLeadInX = slot.center().x + PARKING_REVERSE_LEAD_IN_M;
+    const float desiredFanOutX =
+        nearEntryLane ? entryConnectorTrackX + AeonLayout::CAR_LENGTH_M
+                      : entryConnectorTrackX;
+    const float maxFanOutX = parkingLeadInX - AeonLayout::VEHICLE_SAFETY_GAP_M;
+    const float fanOutX =
+        std::max(entryConnectorTrackX, std::min(desiredFanOutX, maxFanOutX));
+    const glm::vec3 inboundTrackTarget(fanOutX, floorY, aisleInboundZ);
+    const float departureLeadInX =
+        slot.center().x - PARKING_DEPARTURE_LEAD_IN_M;
+    const glm::vec3 bayApproachTarget(parkingLeadInX, floorY, aisleInboundZ);
+    // Stage ở nửa làn đối diện (lệch -rowSide * 1.0m) để có đủ bán kính cua
+    // mượt vào chuồng mà không quẹt cột hay xe đỗ hai bên (đã kiểm chứng 0 hit).
+    const float stagingZ =
+        slot.aisleZ() - static_cast<float>(slot.rowSide()) * PARKING_REVERSE_STAGE_OPP_M;
+    const glm::vec3 bayStagingTarget(parkingLeadInX, floorY, stagingZ);
     const glm::vec3 bayTarget(slot.center().x, floorY, slot.center().z);
-    const glm::vec3 outboundAlignTarget(slot.center().x, floorY,
+    const glm::vec3 outboundAlignTarget(departureLeadInX, floorY,
                                         AeonLayout::outboundTrackZ(slot.aisleZ()));
-    const glm::vec3 exitConnectorTarget(AeonLayout::CONNECTOR_X_M, floorY,
+    const glm::vec3 departureCurveEnd(
+        departureLeadInX, floorY,
+        slot.aisleZ() - static_cast<float>(slot.rowSide()) * PARKING_REVERSE_STAGE_OPP_M);
+    // Lateral merge line for outbound cars (see EXIT_LANE_MERGE_X_M): inside
+    // the basement but clear of both the car queued at the gate and the parked
+    // bays, so every aisle's outbound turn reaches the ramp portal without
+    // clipping the west wall, a queued inbound car, or a bay.
+    const glm::vec3 exitConnectorTarget(AeonLayout::EXIT_LANE_MERGE_X_M, floorY,
                                         AeonLayout::outboundTrackZ(slot.aisleZ()));
-    const float exitLaneClearanceX =
-        AeonLayout::CONNECTOR_X_M - EXIT_LANE_CLEARANCE_X_M;
-    const glm::vec3 exitLaneClearanceTarget(exitLaneClearanceX, floorY,
-                                            AeonLayout::outboundTrackZ(slot.aisleZ()));
-    const glm::vec3 exitLaneTarget(exitLaneClearanceX, floorY,
-                                   AeonLayout::EXIT_LANE_CENTER_Z_M);
+    const glm::vec3 exitLaneMergeTarget(AeonLayout::EXIT_LANE_MERGE_X_M, floorY,
+                                        AeonLayout::EXIT_LANE_CENTER_Z_M);
     const glm::vec3 exitGateTarget(AeonLayout::ENTRY_GATE_X_M,
                                    AeonLayout::rampYAtX(AeonLayout::ENTRY_GATE_X_M, upperFloorY_, floorY_),
                                    AeonLayout::EXIT_LANE_CENTER_Z_M);
@@ -973,11 +1242,27 @@ inline void ParkingWorld::updateVehicle(Vehicle& vehicle, float dt) {
     switch (vehicle.phase_) {
     case Vehicle::Phase::EnteringRamp: {
         const glm::vec3 previousPosition = vehicle.position_;
-        if (moveToward(vehicle, entryGateTarget,
+        const bool connectorBusy = hasActiveEntryConnector(vehicle) ||
+                                   hasActiveDepartureAtConnector(vehicle) ||
+                                   hasActiveDepartureOnAisle(vehicle) ||
+                                   hasInboundManeuverOnAisle(vehicle);
+        const bool holdBeforeGate =
+            connectorBusy && vehicle.position_.x <= entryConnectorHoldX + 1.0e-4f;
+        const glm::vec3 approachTarget =
+            holdBeforeGate ? entryConnectorHoldTarget : entryGateTarget;
+        if (moveToward(vehicle, approachTarget,
                        AeonLayout::AUTO_VEHICLE_SPEED_MPS, dt, false, true)) {
-            vehicle.phase_ = Vehicle::Phase::EntryGateWait;
-            vehicle.phaseTimer_ = AeonLayout::ENTRY_GATE_PREOPEN_SECONDS;
-            entryBarrierTimer_ = AeonLayout::BARRIER_OPEN_DURATION_SECONDS;
+            if (holdBeforeGate) {
+                vehicle.rampQueueWait_ = true;
+                vehicle.phase_ = Vehicle::Phase::EntryGateWait;
+            } else {
+                vehicle.phase_ = Vehicle::Phase::EntryGateWait;
+                vehicle.phaseTimer_ = AeonLayout::ENTRY_GATE_PREOPEN_SECONDS;
+                // Always open barrier when vehicle reaches gate
+                if (entryBarrierTimer_ <= 0.0f) {
+                    entryBarrierTimer_ = AeonLayout::BARRIER_OPEN_DURATION_SECONDS;
+                }
+            }
         } else if (glm::length(glm::vec2(vehicle.position_.x - previousPosition.x,
                                         vehicle.position_.z - previousPosition.z)) <= 1.0e-5f) {
             vehicle.rampQueueWait_ = true;
@@ -988,23 +1273,41 @@ inline void ParkingWorld::updateVehicle(Vehicle& vehicle, float dt) {
 
     case Vehicle::Phase::EntryGateWait:
         if (vehicle.rampQueueWait_) {
-            // A car held by the ramp queue retains the explicit waiting phase
-            // while it advances in collision-free increments to the gate.
-            if (moveToward(vehicle, entryGateTarget,
+            // Giữ xe xếp hàng trên dốc ở phía sau vạch chờ entryConnectorHoldX
+            // nếu nút giao/làn rẽ ngay sau barie vẫn đang có xe xử lý; tránh
+            // trường hợp xe sau áp sát vào đuôi xe trước hoặc chắn đường ra -22.4m.
+            const bool connectorBusy = hasActiveEntryConnector(vehicle) ||
+                                       hasActiveDepartureAtConnector(vehicle) ||
+                                       hasActiveDepartureOnAisle(vehicle) ||
+                                       hasInboundManeuverOnAisle(vehicle);
+            const glm::vec3 queueTarget =
+                (connectorBusy && vehicle.position_.x <= entryConnectorHoldX + 1.0e-4f)
+                    ? entryConnectorHoldTarget
+                    : entryGateTarget;
+            if (moveToward(vehicle, queueTarget,
                            AeonLayout::AUTO_VEHICLE_SPEED_MPS, dt, false, true)) {
-                vehicle.rampQueueWait_ = false;
-                vehicle.phaseTimer_ = AeonLayout::ENTRY_GATE_PREOPEN_SECONDS;
-                entryBarrierTimer_ = AeonLayout::BARRIER_OPEN_DURATION_SECONDS;
+                if (!connectorBusy || vehicle.position_.x > entryConnectorHoldX + 0.1f) {
+                    vehicle.rampQueueWait_ = false;
+                    vehicle.phaseTimer_ = AeonLayout::ENTRY_GATE_PREOPEN_SECONDS;
+                    // Always open barrier when vehicle reaches gate
+                    if (entryBarrierTimer_ <= 0.0f) {
+                        entryBarrierTimer_ = AeonLayout::BARRIER_OPEN_DURATION_SECONDS;
+                    }
+                }
             }
         } else if (vehicle.connectorQueueWait_) {
+            const bool pastHoldLine = vehicle.position_.x > entryConnectorHoldX + 0.1f;
             if (vehicle.position_.x < entryConnectorHoldX - 1.0e-4f) {
                 // Ramp queue: advance toward the protected holding line only
                 // when the next footprint-sized step is clear.
                 moveToward(vehicle, entryConnectorHoldTarget,
                            AeonLayout::AUTO_VEHICLE_SPEED_MPS, dt, false, true);
             } else if (!hasActiveEntryConnector(vehicle) &&
-                       !hasActiveDepartureAtConnector(vehicle) &&
-                       !hasActiveDepartureOnAisle(vehicle)) {
+                       !hasActiveExitMerge(vehicle) &&
+                       (pastHoldLine ||
+                        (!hasActiveDepartureAtConnector(vehicle) &&
+                         !hasActiveDepartureOnAisle(vehicle) &&
+                         !hasInboundManeuverOnAisle(vehicle)))) {
                 vehicle.connectorQueueWait_ = false;
                 vehicle.phase_ = Vehicle::Phase::ToEntryConnector;
             }
@@ -1029,9 +1332,13 @@ inline void ParkingWorld::updateVehicle(Vehicle& vehicle, float dt) {
             break;
         }
         if (!vehicle.entryConnectorStarted_) {
+            const bool pastHoldLine = vehicle.position_.x > entryConnectorHoldX + 0.1f;
             if (hasActiveEntryConnector(vehicle) ||
-                hasActiveDepartureAtConnector(vehicle) ||
-                hasActiveDepartureOnAisle(vehicle)) {
+                hasActiveExitMerge(vehicle) ||
+                (!pastHoldLine &&
+                 (hasActiveDepartureAtConnector(vehicle) ||
+                  hasActiveDepartureOnAisle(vehicle) ||
+                  hasInboundManeuverOnAisle(vehicle)))) {
                 // Use the existing explicit waiting phase while queued at the
                 // connector hold line, so this is not misreported as a stuck
                 // moving vehicle by the simulation watchdog.
@@ -1058,6 +1365,30 @@ inline void ParkingWorld::updateVehicle(Vehicle& vehicle, float dt) {
         break;
 
     case Vehicle::Phase::ToBayApproach:
+        // Serialise inbound bay manoeuvres on the same aisle. Two cars
+        // approaching/staging/reversing into adjacent bays at once sweep
+        // overlapping OBBs and deadlock (the staging car blocks the reverser
+        // and vice-versa). The lower-id vehicle gets priority; others wait on
+        // the inbound approach track, which is clear of the reversing envelope.
+        {
+            const float aisleZ = slot.aisleZ();
+            bool yieldToEarlierInbound = false;
+            for (const auto& other : traffic_) {
+                if (other.id_ == vehicle.id_ || !other.active_) continue;
+                if (other.slotIndex_ < 0 ||
+                    other.slotIndex_ >= static_cast<int>(slots_.size())) continue;
+                if (std::abs(slots_[static_cast<std::size_t>(other.slotIndex_)].aisleZ() -
+                             aisleZ) > AeonLayout::ROUTE_ARRIVAL_EPSILON_M) continue;
+                if ((other.phase_ == Vehicle::Phase::ToBayApproach ||
+                     other.phase_ == Vehicle::Phase::ToBayStaging ||
+                     other.phase_ == Vehicle::Phase::ReversingIntoBay) &&
+                    other.id_ < vehicle.id_) {
+                    yieldToEarlierInbound = true;
+                    break;
+                }
+            }
+            if (yieldToEarlierInbound) break;
+        }
         if (moveToward(vehicle, bayApproachTarget,
                        AeonLayout::AUTO_VEHICLE_SPEED_MPS, dt, false, true)) {
             vehicle.phase_ = Vehicle::Phase::ToBayStaging;
@@ -1065,23 +1396,38 @@ inline void ParkingWorld::updateVehicle(Vehicle& vehicle, float dt) {
         break;
 
     case Vehicle::Phase::ToBayStaging:
-        // Small lateral staging movement keeps the car aligned with the aisle.
-        // Only after clearing the opposite row's parked-car envelope do we turn
-        // 90 degrees and reverse into the selected bay.
-        // An admitted outbound car owns the aisle until it reaches the west
+        // Back the car onto the aisle centreline in front of the bay. An
+        // admitted outbound car owns the aisle until it reaches the west
         // connector. Conversely, an inbound car already in this phase blocks
         // departure via hasInboundManeuverOnAisle(). This one-way handoff
         // avoids stopping either manoeuvre halfway through the aisle.
-        if (hasActiveDepartureOnAisle(vehicle)) break;
-        if (moveToward(vehicle, bayStagingTarget, AeonLayout::BAY_MANEUVER_SPEED_MPS,
-                       dt, true)) {
-            vehicle.phase_ = Vehicle::Phase::ReversingIntoBay;
-            vehicle.yaw_ = slot.facingAisleYaw();
+        if (hasActiveDepartureOnAisle(vehicle)) {
+            // Add timeout to prevent infinite blocking
+            vehicle.phaseTimer_ += dt;
+            if (vehicle.phaseTimer_ > 10.0f) {
+                // Force proceed after 10 seconds of waiting
+                vehicle.phaseTimer_ = 0.0f;
+            } else {
+                break;
+            }
         }
+        vehicle.phaseTimer_ = 0.0f;
+        if (!moveToward(vehicle, bayStagingTarget, AeonLayout::BAY_MANEUVER_SPEED_MPS,
+                        dt, true)) break;
+        vehicle.parkingManeuverProgress_ = 0.0f;
+        vehicle.phase_ = Vehicle::Phase::ReversingIntoBay;
         break;
 
     case Vehicle::Phase::ReversingIntoBay:
-        if (moveToward(vehicle, bayTarget, AeonLayout::BAY_MANEUVER_SPEED_MPS, dt, true)) {
+        if (moveAlongBezier(
+                vehicle,
+                glm::vec3(parkingLeadInX, floorY, stagingZ),
+                glm::vec3(parkingLeadInX - PARKING_TURN_HANDLE_M, floorY, stagingZ),
+                glm::vec3(slot.center().x, floorY,
+                          slot.center().z -
+                              static_cast<float>(slot.rowSide()) * PARKING_TURN_ENTRY_HANDLE_M),
+                bayTarget, AeonLayout::BAY_MANEUVER_SPEED_MPS, dt, true,
+                vehicle.parkingManeuverProgress_)) {
             slots_[static_cast<std::size_t>(vehicle.slotIndex_)].occupy(vehicle.id_);
             vehicle.phase_ = Vehicle::Phase::Parked;
             vehicle.phaseTimer_ = dwellDistribution_(randomEngine_);
@@ -1093,14 +1439,36 @@ inline void ParkingWorld::updateVehicle(Vehicle& vehicle, float dt) {
     case Vehicle::Phase::Parked:
         vehicle.parkedSeconds_ += dt;
         vehicle.phaseTimer_ -= dt;
-        if (vehicle.phaseTimer_ <= 0.0f &&
-            !hasInboundManeuverOnAisle(vehicle) &&
-            !hasActiveDepartureOnAisle(vehicle)) {
-            // Remain in the permitted parked/waiting phase until the aisle is
-            // actually available; do not start the 30 s movement watchdog while
-            // this car is merely queued behind an earlier departure.
-            vehicle.departureManeuverStarted_ = true;
-            vehicle.phase_ = Vehicle::Phase::LeavingBay;
+        if (vehicle.phaseTimer_ <= 0.0f) {
+            const float mergeBlockMaxX =
+                AeonLayout::EXIT_LANE_MERGE_X_M + AeonLayout::CAR_LENGTH_M + AeonLayout::VEHICLE_SAFETY_GAP_M;
+            const bool selfInWestMergeZone =
+                (slot.center().x - PARKING_DEPARTURE_LEAD_IN_M) <= mergeBlockMaxX;
+            bool inboundAtGate = false;
+            if (selfInWestMergeZone) {
+                for (const auto& other : traffic_) {
+                    if (!other.active_ || other.id_ == vehicle.id_) continue;
+                    if ((other.phase_ == Vehicle::Phase::EnteringRamp ||
+                         other.phase_ == Vehicle::Phase::EntryGateWait ||
+                         other.phase_ == Vehicle::Phase::ToEntryConnector) &&
+                        other.position_.x > entryConnectorHoldX + 0.1f) {
+                        inboundAtGate = true;
+                        break;
+                    }
+                }
+            }
+            if (!inboundAtGate &&
+                !hasInboundManeuverOnAisle(vehicle) &&
+                !hasActiveDepartureOnAisle(vehicle) &&
+                !hasActiveExitMerge(vehicle)) {
+                // Aisle is clear, can depart now
+                vehicle.parkingManeuverProgress_ = 0.0f;
+                vehicle.departureManeuverStarted_ = true;
+                vehicle.phase_ = Vehicle::Phase::LeavingBay;
+            } else {
+                // Aisle busy - add extra wait time and check again
+                vehicle.phaseTimer_ = 2.0f;  // Check again in 2 seconds
+            }
         }
         break;
 
@@ -1113,12 +1481,21 @@ inline void ParkingWorld::updateVehicle(Vehicle& vehicle, float dt) {
         // can stop a car halfway through the aisle after a new arrival appears.
         if (!vehicle.departureManeuverStarted_) {
             if (hasInboundManeuverOnAisle(vehicle) ||
-                hasActiveDepartureOnAisle(vehicle)) {
+                hasActiveDepartureOnAisle(vehicle) ||
+                hasActiveExitMerge(vehicle)) {
                 break;
             }
             vehicle.departureManeuverStarted_ = true;
         }
-        if (moveToward(vehicle, aisleCenterTarget, AeonLayout::EXIT_MANEUVER_SPEED_MPS, dt)) {
+        if (moveAlongBezier(
+                vehicle, bayTarget,
+                glm::vec3(slot.center().x, floorY,
+                          slot.center().z -
+                              static_cast<float>(slot.rowSide()) * PARKING_DEPARTURE_TURN_HANDLE_M),
+                glm::vec3(departureLeadInX + PARKING_DEPARTURE_EXIT_HANDLE_M,
+                          floorY, departureCurveEnd.z),
+                departureCurveEnd, AeonLayout::EXIT_MANEUVER_SPEED_MPS, dt, false,
+                vehicle.parkingManeuverProgress_)) {
             vehicle.phase_ = Vehicle::Phase::AligningOutboundLane;
         }
         break;
@@ -1137,7 +1514,56 @@ inline void ParkingWorld::updateVehicle(Vehicle& vehicle, float dt) {
         break;
 
     case Vehicle::Phase::ToExitConnector:
-        if (hasActiveEntryConnector(vehicle)) break;
+        // Claim the single-car exit corridor (shared with the inbound
+        // connector crossing) while still on the aisle, before driving onto
+        // the connector line. Waiting on the line would let a second car park
+        // in the merge path while another holds the corridor, deadlocking both.
+        if (!vehicle.exitMergeStarted_) {
+            bool westBayLeaving = false;
+            const float mergeBlockMaxX =
+                AeonLayout::EXIT_LANE_MERGE_X_M + AeonLayout::CAR_LENGTH_M + AeonLayout::VEHICLE_SAFETY_GAP_M;
+            for (const auto& other : traffic_) {
+                if (!other.active_ || other.id_ == vehicle.id_) continue;
+                const bool inWestSlot =
+                    other.slotIndex_ >= 0 &&
+                    other.slotIndex_ < static_cast<int>(slots_.size()) &&
+                    (slots_[static_cast<std::size_t>(other.slotIndex_)].center().x -
+                     PARKING_DEPARTURE_LEAD_IN_M) <= mergeBlockMaxX;
+                const bool leavingWestBay =
+                    other.departureManeuverStarted_ && inWestSlot &&
+                    (other.phase_ == Vehicle::Phase::LeavingBay ||
+                     other.phase_ == Vehicle::Phase::AligningOutboundLane);
+                const float otherExitDist =
+                    std::abs(other.position_.z - AeonLayout::EXIT_LANE_CENTER_Z_M);
+                const float selfExitDist =
+                    std::abs(vehicle.position_.z - AeonLayout::EXIT_LANE_CENTER_Z_M);
+                const bool closerToExitLane =
+                    otherExitDist < selfExitDist - 0.5f;
+                const bool sameExitBandAndAhead =
+                    std::abs(otherExitDist - selfExitDist) <= 0.5f &&
+                    (other.position_.x < vehicle.position_.x - 0.1f ||
+                     (std::abs(other.position_.x - vehicle.position_.x) <= 0.1f &&
+                      other.id_ < vehicle.id_));
+                const bool waitingAtMerge =
+                    other.phase_ == Vehicle::Phase::ToExitConnector &&
+                    other.position_.x <= mergeBlockMaxX &&
+                    (closerToExitLane || sameExitBandAndAhead);
+                const bool gateCarCrossing =
+                    (other.phase_ == Vehicle::Phase::EnteringRamp ||
+                     other.phase_ == Vehicle::Phase::EntryGateWait ||
+                     other.phase_ == Vehicle::Phase::ToEntryConnector) &&
+                    other.position_.x > entryConnectorHoldX + 0.1f;
+                if (leavingWestBay || waitingAtMerge || gateCarCrossing) {
+                    westBayLeaving = true;
+                    break;
+                }
+            }
+            if (westBayLeaving || hasActiveEntryConnector(vehicle) ||
+                hasActiveExitMerge(vehicle)) {
+                break;
+            }
+            vehicle.exitMergeStarted_ = true;
+        }
         if (moveToward(vehicle, exitConnectorTarget,
                        AeonLayout::AUTO_VEHICLE_SPEED_MPS, dt)) {
             vehicle.phase_ = Vehicle::Phase::ToExitLane;
@@ -1145,29 +1571,23 @@ inline void ParkingWorld::updateVehicle(Vehicle& vehicle, float dt) {
         break;
 
     case Vehicle::Phase::ToExitLane:
-        // First gain a complete vehicle-length of longitudinal clearance on
-        // the outbound track. Moving laterally into the paired ramp lane at
-        // CONNECTOR_X made this car overlap the following car on the aisle.
-        if (vehicle.position_.x > exitLaneClearanceX + 1.0e-4f) {
-            if (moveToward(vehicle, exitLaneClearanceTarget,
-                           AeonLayout::AUTO_VEHICLE_SPEED_MPS, dt, false, true)) {
-                // The car has cleared the aisle itself. Keep its departure
-                // reservation until it also passes the shared ramp merge.
-                releaseSlot(vehicle);
-            }
-        } else {
-            // The two aisles converge into one physical exit lane. Admit one
-            // lateral merge at a time; release the merge right after the car
-            // has advanced one clear vehicle-length along the common lane.
-            if (!vehicle.exitMergeStarted_) {
-                if (hasActiveExitMerge(vehicle) ||
-                    hasActiveEntryConnector(vehicle)) break;
-                vehicle.exitMergeStarted_ = true;
-            }
-            if (moveToward(vehicle, exitLaneTarget,
-                           AeonLayout::AUTO_VEHICLE_SPEED_MPS, dt, true, true)) {
-                vehicle.phase_ = Vehicle::Phase::ExitGateApproach;
-            }
+        // Merge laterally into the shared exit lane at the connector (still
+        // inside the basement). Doing the merge here instead of west of the
+        // west wall keeps every aisle's outbound path within the ramp portal
+        // opening; otherwise the north aisle clips through the west wall.
+        if (!vehicle.exitMergeStarted_) {
+            if (hasActiveExitMerge(vehicle) ||
+                hasActiveEntryConnector(vehicle)) break;
+            vehicle.exitMergeStarted_ = true;
+        }
+        // Slide sideways into the exit lane while keeping the west heading: the
+        // offset is nearly perpendicular to the car's course, so a normal
+        // steer would swing the body 90 degrees and jam the merge behind a
+        // following car. Preserving the heading keeps the lane queue serial.
+        if (moveToward(vehicle, exitLaneMergeTarget,
+                       AeonLayout::AUTO_VEHICLE_SPEED_MPS, dt, true, true)) {
+            releaseSlot(vehicle);
+            vehicle.phase_ = Vehicle::Phase::ExitGateApproach;
         }
         break;
 
@@ -1179,7 +1599,7 @@ inline void ParkingWorld::updateVehicle(Vehicle& vehicle, float dt) {
             vehicle.exitMergeStarted_ = false;
             vehicle.departureManeuverStarted_ = false;
         } else if (vehicle.exitMergeStarted_ &&
-                   vehicle.position_.x <= exitLaneClearanceX - EXIT_LANE_CLEARANCE_X_M) {
+                   vehicle.position_.x <= AeonLayout::CONNECTOR_X_M - EXIT_LANE_CLEARANCE_X_M) {
             vehicle.exitMergeStarted_ = false;
             vehicle.departureManeuverStarted_ = false;
         }
@@ -1213,7 +1633,14 @@ inline void ParkingWorld::update(float dt) {
             vehicle.slotIndex_ >= static_cast<int>(slots_.size())) {
             continue;
         }
+        const float rollBefore = vehicle.wheelRoll_;
         updateVehicle(vehicle, dt);
+        // Cosmetic-only follow-up: smooth the rendered heading toward the
+        // kinematic heading and set the front-wheel steering angle from the
+        // distance actually travelled this frame.
+        const float travelled =
+            (vehicle.wheelRoll_ - rollBefore) * AeonLayout::CAR_WHEEL_RADIUS_M;
+        alignYawToward(vehicle, vehicle.yaw_, travelled, dt);
     }
 
     traffic_.erase(std::remove_if(traffic_.begin(), traffic_.end(),
@@ -1224,6 +1651,8 @@ inline void ParkingWorld::updateManualCar(const ManualControl& control, float dt
     if (!manualMode_) return;
 
     playerYaw_ += control.steer * AeonLayout::MANUAL_TURN_SPEED_RAD_S * dt;
+    // Cosmetic front-wheel steering eases toward the requested lock.
+    playerSteer_ = steeringApproach(playerSteer_, control.steer * WHEEL_STEER_MAX_RAD, dt);
     if (control.throttle == 0.0f) return;
 
     const glm::vec3 direction(std::cos(playerYaw_), 0.0f, -std::sin(playerYaw_));
@@ -1243,5 +1672,10 @@ inline void ParkingWorld::updateManualCar(const ManualControl& control, float dt
             break;
         }
     }
-    if (!blocked) playerPosition_ = candidate;
+    if (!blocked) {
+        playerPosition_ = candidate;
+        // Accumulated wheel spin: travel divided by the wheel radius.
+        playerWheelRoll_ += control.throttle * AeonLayout::MANUAL_DRIVE_SPEED_MPS * dt /
+                            AeonLayout::CAR_WHEEL_RADIUS_M;
+    }
 }

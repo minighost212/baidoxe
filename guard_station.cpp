@@ -10,42 +10,53 @@
 
 GuardStation::GuardStation(Renderer& renderer)
     : renderer_(renderer),
-      center_(glm::vec3(AeonLayout::ENTRY_GATE_X_M - 1.30f, 0.0f, 0.0f)),
+      center_(glm::vec3(AeonLayout::ENTRY_GATE_X_M - 1.30f,
+                        0.0f,
+                        AeonLayout::RAMP_CENTERLINE_Z_M)),
       entryBarrierX_(AeonLayout::ENTRY_GATE_X_M),
-      exitBarrierX_(AeonLayout::ENTRY_GATE_X_M)
+      exitBarrierX_(AeonLayout::ENTRY_GATE_X_M),
+      centerZ_(AeonLayout::RAMP_CENTERLINE_Z_M)
 {
 }
 
 void GuardStation::render(float entryBarrierTimer, float exitBarrierTimer, float floorY) const {
+    // Cụm gác chắn nằm trên con dốc: cao độ Y theo mặt dốc tại vị trí X của cụm.
+    const float gateY = AeonLayout::rampYAtX(AeonLayout::ENTRY_GATE_X_M,
+                                             AeonLayout::GROUND_LEVEL_Y_M,
+                                             floorY);
+    const float islandFloorY = gateY;
+
     // 1. Raised concrete traffic island with hazard striping
-    drawRaisedIsland(floorY);
+    drawRaisedIsland(islandFloorY);
 
     // 2. Central security guard workstation: desk, computer case, peripherals
-    drawGuardDesk(floorY);
+    drawGuardDesk(islandFloorY);
 
     // 3. Dual LCD surveillance monitors
-    drawDualMonitors(floorY);
+    drawDualMonitors(islandFloorY);
 
     // 4. Ergonomic guard chair
-    drawGuardChair(floorY);
+    drawGuardChair(islandFloorY);
 
     // 5. High-visibility automatic barrier gate housings & boom arms
     // Entry barrier gate (controls incoming lane from the ramp)
-    drawBarrierGate(glm::vec3(entryBarrierX_, floorY + islandHeight_, -0.32f),
+    drawBarrierGate(glm::vec3(entryBarrierX_, islandFloorY + islandHeight_,
+                               centerZ_ - barrierOffsetZ_),
                     3.20f, entryBarrierTimer, true);
 
     // Exit barrier gate (controls outgoing lane climbing the ramp)
-    drawBarrierGate(glm::vec3(exitBarrierX_, floorY + islandHeight_, 0.32f),
+    drawBarrierGate(glm::vec3(exitBarrierX_, islandFloorY + islandHeight_,
+                               centerZ_ + barrierOffsetZ_),
                     3.20f, exitBarrierTimer, false);
 
     // 6. Heavy-duty rubber speed bumps on road surface
-    drawSpeedBumps(floorY);
+    drawSpeedBumps(islandFloorY);
 
     // 7. Overhead License Plate Recognition (LPR) cameras suspended from ceiling
-    drawOverheadCameras(floorY);
+    drawOverheadCameras(islandFloorY);
 
     // 8. Pavement guidance markings & direction arrows
-    drawLaneDirectionArrows(floorY);
+    drawLaneDirectionArrows(islandFloorY);
 }
 
 void GuardStation::drawRaisedIsland(float floorY) const {
@@ -284,11 +295,11 @@ void GuardStation::drawSpeedBumps(float floorY) const {
         }
     };
 
-    // Inbound lane bump (Z: -3.4m to -0.6m)
-    drawBumpStrip(entryBumpX, -3.40f, -0.60f);
+    // Inbound lane bump (nằm về phía Z âm so với trục giữa con dốc)
+    drawBumpStrip(entryBumpX, centerZ_ - 3.40f, centerZ_ - 0.60f);
 
-    // Outbound lane bump (Z: +0.6m to +3.4m)
-    drawBumpStrip(exitBumpX, 0.60f, 3.40f);
+    // Outbound lane bump (nằm về phía Z dương so với trục giữa con dốc)
+    drawBumpStrip(exitBumpX, centerZ_ + 0.60f, centerZ_ + 3.40f);
 }
 
 void GuardStation::drawOverheadCameras(float floorY) const {
@@ -327,12 +338,12 @@ void GuardStation::drawOverheadCameras(float floorY) const {
 
     // Camera 1 & 2 for Inbound Lane: suspended right above entrance checkpoint,
     // angled downward to capture front license plate and driver cabin
-    drawCamera(glm::vec3(entryBarrierX_ + 0.40f, ceilingY, -1.80f), 3.14159f, 0.40f);
-    drawCamera(glm::vec3(entryBarrierX_ + 0.40f, ceilingY, -0.80f), 3.14159f, 0.40f);
+    drawCamera(glm::vec3(entryBarrierX_ + 0.40f, ceilingY, centerZ_ - 1.80f), 3.14159f, 0.40f);
+    drawCamera(glm::vec3(entryBarrierX_ + 0.40f, ceilingY, centerZ_ - 0.80f), 3.14159f, 0.40f);
 
     // Camera 3 & 4 for Outbound Lane: capturing rear plate as cars exit to ramp
-    drawCamera(glm::vec3(exitBarrierX_ - 0.40f, ceilingY, 1.80f), 0.0f, 0.40f);
-    drawCamera(glm::vec3(exitBarrierX_ - 0.40f, ceilingY, 0.80f), 0.0f, 0.40f);
+    drawCamera(glm::vec3(exitBarrierX_ - 0.40f, ceilingY, centerZ_ + 1.80f), 0.0f, 0.40f);
+    drawCamera(glm::vec3(exitBarrierX_ - 0.40f, ceilingY, centerZ_ + 0.80f), 0.0f, 0.40f);
 }
 
 void GuardStation::drawLaneDirectionArrows(float floorY) const {
